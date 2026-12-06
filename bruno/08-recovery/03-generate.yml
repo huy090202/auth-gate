@@ -1,0 +1,52 @@
+info:
+  name: "Generate recovery codes"
+  type: http
+  seq: 3
+
+http:
+  method: POST
+  url: "{{baseUrl}}/api/factors/recovery-codes"
+  headers:
+    - name: Content-Type
+      value: "application/json"
+    - name: X-Internal-Access-Key
+      value: "{{clientKey}}"
+  body:
+    type: json
+    data: |-
+      { "subjectId": "{{subjectId}}" }
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        if (res.getStatus() === 201) bru.setVar("recoveryCode", res.getBody().codes[0]);
+    - type: tests
+      code: |-
+        test("201 — codes issued", function() {
+          expect(res.getStatus()).to.equal(201);
+        });
+
+        test("ten codes shaped XXXXX-XXXXX, ten left", function() {
+          const body = res.getBody();
+          expect(body.codes).to.have.lengthOf(10);
+          body.codes.forEach(function(c) {
+            expect(c).to.match(/^[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$/);
+          });
+          expect(body.recoveryCodesLeft).to.equal(10);
+        });
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
+  Generates a fresh set of ten codes, replacing any earlier set and clearing its
+  lockout. **Expected: 201 `{codes, recoveryCodesLeft: 10}`.** Captures the first code
+  as `recoveryCode`. The codes are shown only in this response; the service keeps
+  only their hashes.
+
+  > **On prd this replaces a real user's codes.** Use a test subject id.

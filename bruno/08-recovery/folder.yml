@@ -1,0 +1,27 @@
+info:
+  name: Recovery codes
+  type: folder
+  seq: 8
+
+request: {}
+
+docs:
+  content: |-
+    ## Ten one-time codes per subject, as a third factor
+
+    A client generates a set of ten codes for a subject and shows them to the person once.
+    A code is verified through a challenge like the other factors (`factor:
+    "recovery_code"`, body `{recoveryCode}`), is single use, and the token carries
+    `amr: ["recovery_code"]`. Memo: `recovery-codes`.
+
+    | Request | Expected |
+    | --- | --- |
+    | `01`, `02` | no key: 401 on both routes |
+    | `03` | generate: 201 `{codes, recoveryCodesLeft: 10}`; captures `recoveryCode` |
+    | `04`, `05` | challenge, verify with the code: 200, `recoveryCodesLeft: 9` |
+    | `06`, `07` | challenge, verify the same code again: 400 `verification_failed` |
+    | `08` | delete the set: 204 |
+
+    Uses the demo client's key and `subjectId`, so it runs after `02-clients`. The wrong
+    code in `07` counts against the codes' own counter, never the PIN's.
+  type: text/markdown

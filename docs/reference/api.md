@@ -160,9 +160,29 @@ Verification is the same shape: `POST /api/challenges`, then
 ([memo](../memo/pin-goes-through-a-challenge.md)). Challenges are single use, live five
 minutes and are scoped to the client ([memo](../memo/challenge-is-client-scoped.md)).
 
+## Recovery codes
+
+A third factor, for a person who lost their PIN or passkey. All routes are on the `verify`
+role, under the client key ([memo](../memo/recovery-codes.md)).
+
+| Route | What it does |
+| --- | --- |
+| `POST /api/factors/recovery-codes` | Body `{subjectId}`. Replaces any earlier set with ten new codes and clears the codes' lockout: `201 {codes, recoveryCodesLeft: 10}`. The codes appear only in this response. A lost race with another regeneration, or a code use racing one, answers `409 conflict`; retry. |
+| `DELETE /api/factors/recovery-codes/{subjectId}` | Remove the set: `204`, also when there is none. |
+| `GET /api/factors/{subjectId}` | Now also carries `recoveryCodesLeft`. |
+| `POST /api/challenges` | Body `factor: "recovery_code"`. `404 factor_not_found` when no codes are left, `423 locked` while the codes are locked. |
+| `POST /api/challenges/{id}/verify` | Body `{recoveryCode}`: exactly one of `pin`, `credential` and `recoveryCode`, otherwise `400 invalid_json`. A right code answers `200 {token, expiresAt, factor: "recovery_code", recoveryCodesLeft}` and is spent. |
+
+A code is ten characters of Crockford base32 shown as `XXXXX-XXXXX`; input is upper-cased
+and spaces and dashes are ignored. A wrong or spent code answers `400 verification_failed
+{attemptsRemaining}`. The client's `pinPolicy` (`maxAttempts`, `lockoutSec`) applies to the
+codes' own counter, so a locked set answers `423 locked {lockedUntil}`. The PIN's counter and
+the codes' counter never touch each other.
+
 ## How a consumer verifies a token
 
-A successful verify returns `{token, expiresAt, factor}`. The token is an ES256 JWT.
+A successful verify returns `{token, expiresAt, factor}` (plus `recoveryCodesLeft` for a
+recovery code). The token is an ES256 JWT.
 
 1. Fetch `<base URL>/.well-known/jwks.json` (cacheable for 300 s) and pick the key whose
    `kid` matches the token header. Verify the signature.
@@ -170,7 +190,7 @@ A successful verify returns `{token, expiresAt, factor}`. The token is an ES256 
    `aud` is your own `clientId`.
 3. Check `purpose` equals the action you are about to allow. A token issued for
    `transfer` does not authorise `change-email`. `sub` is your `subjectId`, `amr` is
-   `["pin"]` or `["webauthn"]`, and `jti` is the challenge id.
+   `["pin"]`, `["webauthn"]` or `["recovery_code"]`, and `jti` is the challenge id.
 
 Tokens last `tokenTtlSec` (client default 300, max 900). KMS signs them, not a key in
 SSM ([memo](../memo/kms-signs-not-ssm.md)).

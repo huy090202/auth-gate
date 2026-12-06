@@ -1,0 +1,39 @@
+info:
+  name: "Open a second recovery code challenge"
+  type: http
+  seq: 6
+
+http:
+  method: POST
+  url: "{{baseUrl}}/api/challenges"
+  headers:
+    - name: Content-Type
+      value: "application/json"
+    - name: X-Internal-Access-Key
+      value: "{{clientKey}}"
+  body:
+    type: json
+    data: |-
+      { "subjectId": "{{subjectId}}", "purpose": "transfer", "factor": "recovery_code" }
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        if (res.getStatus() === 201) bru.setVar("challengeId", res.getBody().challengeId);
+    - type: tests
+      code: |-
+        test("201 — challenge opened", function() {
+          expect(res.getStatus()).to.equal(201);
+        });
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
+  A new challenge, because the first was consumed by `05`. **Expected: 201.**
+  Captures `challengeId`.

@@ -1,0 +1,47 @@
+info:
+  name: "Verify the spent code again (400)"
+  type: http
+  seq: 7
+
+http:
+  method: POST
+  url: "{{baseUrl}}/api/challenges/{{challengeId}}/verify"
+  headers:
+    - name: Content-Type
+      value: "application/json"
+    - name: X-Internal-Access-Key
+      value: "{{clientKey}}"
+  body:
+    type: json
+    data: |-
+      { "recoveryCode": "{{recoveryCode}}" }
+
+runtime:
+  scripts:
+    - type: tests
+      code: |-
+        test("400 — a spent code does not verify", function() {
+          expect(res.getStatus()).to.equal(400);
+        });
+
+        test("error is verification_failed", function() {
+          expect(res.getBody().error).to.equal("verification_failed");
+        });
+
+        test("attempts remaining is a number", function() {
+          expect(res.getBody().attemptsRemaining).to.be.a("number");
+        });
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
+  The same code on a new challenge. **Expected: 400 `verification_failed
+  {attemptsRemaining}`.**
+
+  A spent code looks exactly like a wrong one, and counts as one failure on the codes'
+  own counter (the client's `pinPolicy`). The PIN's counter is untouched.

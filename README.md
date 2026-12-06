@@ -105,6 +105,8 @@ Each is a one-page memo with the reasons and the alternatives that lost:
   stored, and the client id comes from the key, never from the request.
 - [A PIN goes through a challenge](docs/memo/pin-goes-through-a-challenge.md), as a passkey does,
   and [every challenge belongs to one client](docs/memo/challenge-is-client-scoped.md).
+- [Recovery codes](docs/memo/recovery-codes.md): ten one-time codes per subject, one item each, with
+  their own lockout counter, answering an ordinary token.
 - [WebAuthn without a browser path](docs/memo/webauthn-without-a-browser.md): your backend relays
   the options and the assertion, and AuthGate checks the origin and the rpId each client
   registered.

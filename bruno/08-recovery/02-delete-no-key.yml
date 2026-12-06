@@ -1,0 +1,32 @@
+info:
+  name: "Delete, no key (401)"
+  type: http
+  seq: 2
+
+http:
+  method: DELETE
+  url: "{{baseUrl}}/api/factors/recovery-codes/{{subjectId}}"
+
+runtime:
+  scripts:
+    - type: tests
+      code: |-
+        test("401 — the key is required", function() {
+          expect(res.getStatus()).to.equal(401);
+        });
+
+        test('body is exactly {"error":"unauthorized"}', function() {
+          expect(res.getBody()).to.deep.equal({ error: "unauthorized" });
+        });
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
+  Deletes recovery codes with no `x-internal-access-key`. **Expected: 401.**
+
+  Harmless on prd: nothing is deleted.
