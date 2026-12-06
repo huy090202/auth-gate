@@ -321,8 +321,9 @@ rollout.
 
 The Portal and the Console each reach AuthGate as one client, so the default per-client limit
 (burst 100, 50 a second) would throttle all of an app's users together. Both clients get burst 1000
-and 500 a second. A new stage gets this from `register-client.sh`. A stage that already exists
-(stg, and prod when it is deployed) gets it once, from the admin profile:
+and 500 a second. The `register-client.sh` scripts set it for a new client with a PATCH right
+after the create (the create call ignores the field). A stage whose clients were registered before
+that change (stg, and prod when it is deployed) gets it once, from the admin profile:
 
 ```bash
 ADMIN_PROFILE=default STAGE=stg scripts/perf/raise-app-limits.sh

@@ -92,7 +92,7 @@ chmod 700 "$tmpdir"
 trap 'rm -rf "$tmpdir"' EXIT
 printf 'x-internal-access-key: %s\n' "$admin_key" >"$tmpdir/headers"
 jq -n --arg name "$name" --arg rp "$rp_id" --arg origin "$origin" \
-  '{name: $name, rpId: $rp, origins: [$origin], rateLimit: {burst: 1000, perSecond: 500}}' >"$tmpdir/body"
+  '{name: $name, rpId: $rp, origins: [$origin]}' >"$tmpdir/body"
 status="$(curl -sS --connect-timeout 5 --max-time 30 -o "$tmpdir/resp" -w '%{http_code}' -X POST "$api/api/clients" \
   -H @"$tmpdir/headers" -H 'content-type: application/json' \
   --data-binary @"$tmpdir/body")" || {
@@ -122,6 +122,7 @@ if [[ "$target" == local ]]; then
   mv "$tmp" "$env_file"
   chmod 600 "$env_file"
   echo "registered $name ($client_id); wrote $env_file"
+  set_app_rate_limit "$api" "$client_id" "$tmpdir/headers" "$tmpdir"
 else
   # The key goes from the response file to the param file inside jq, never on argv.
   jq --arg n "$PARAM_PREFIX/authgate-client-key" \
@@ -146,4 +147,6 @@ else
     fi
   fi
   echo "AUTHGATE_CLIENT_ID=$client_id   # pass this to the console deploy"
+  # After the key is stored: it is shown once, so a failed PATCH must not come before it.
+  set_app_rate_limit "$api" "$client_id" "$tmpdir/headers" "$tmpdir"
 fi
