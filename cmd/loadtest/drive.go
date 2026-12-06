@@ -509,7 +509,7 @@ func (d *driver) timed(ctx context.Context, rec *recorder, kind, route, method, 
 		if err == nil {
 			err = statusError(status, want, raw)
 		}
-		d.note(kind, route, err)
+		d.note(kind, route, transportError(err))
 	}
 	return raw, ok
 }

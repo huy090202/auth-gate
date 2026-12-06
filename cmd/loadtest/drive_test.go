@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -13,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/huy090202/auth-gate/internal/testapi"
 )
 
 // oneTickClock ticks once and then never again, so a run starts exactly one
@@ -218,5 +221,42 @@ func TestCleanupModeDeletesOnlyLoadtestClients(t *testing.T) {
 	slices.Sort(deleted)
 	if !slices.Equal(deleted, []string{"id-1", "id-2"}) {
 		t.Errorf("deleted %v, want [id-1 id-2]", deleted)
+	}
+}
+
+func TestTransportErrorHidesSubjectID(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		// Drop the connection without an answer: the client sees a transport error.
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		_ = conn.Close()
+	}))
+	defer srv.Close()
+	api, err := testapi.New(srv.URL, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errOut bytes.Buffer
+	d := &driver{api: api, deps: Deps{Clock: realClock{}, Stdout: io.Discard, Stderr: &errOut}}
+	rec := &recorder{dropped: map[string]int{}}
+
+	d.verify(context.Background(), kindFactors, Subject{ID: "lt-0123456789ab"}, rec)
+
+	if hits.Load() == 0 {
+		t.Fatal("the factors request never reached the server")
+	}
+	if len(rec.samples) != 1 || rec.samples[0].Expected || rec.samples[0].Status != 0 {
+		t.Errorf("samples = %+v, want one unexpected transport error", rec.samples)
+	}
+	if !strings.Contains(errOut.String(), "unexpected: factors factors") {
+		t.Errorf("stderr lacks the unexpected note: %q", errOut.String())
+	}
+	if strings.Contains(errOut.String(), "lt-") {
+		t.Errorf("stderr names the subject: %q", errOut.String())
 	}
 }
