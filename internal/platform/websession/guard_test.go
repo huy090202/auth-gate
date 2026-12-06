@@ -199,30 +199,48 @@ func TestGuardRefusedAccountWinsOverLimit(t *testing.T) {
 }
 
 // Why: Load and Limit are independent reads; the point of running them together is that a request costs the
-// slower of the two, not their sum.
+// slower of the two, not their sum. Each hook waits for the other to have started, so a sequential guard times out.
 func TestGuardLimitAndLoadOverlap(t *testing.T) {
 	e := newGuardEnv(t)
 	load, limit := e.g.Load, e.g.Limit
-	var started atomic.Int32
+	meet := rendezvous(2)
+	var missed atomic.Int32
 	e.g.Load = func(ctx context.Context, x Session) (any, int, bool, error) {
-		started.Add(1)
-		time.Sleep(50 * time.Millisecond)
+		if !meet() {
+			missed.Add(1)
+		}
 		return load(ctx, x)
 	}
 	e.g.Limit = func(ctx context.Context, x Session) error {
-		started.Add(1)
-		time.Sleep(50 * time.Millisecond)
+		if !meet() {
+			missed.Add(1)
+		}
 		return limit(ctx, x)
 	}
 	ck := e.start(t, "a", StageFull)
-	begin := time.Now()
 	if st, _ := e.call(ck, StageFull); st != 204 {
 		t.Fatalf("status = %d", st)
 	}
-	if d := time.Since(begin); d >= 90*time.Millisecond {
-		t.Fatalf("request took %s: Load and Limit ran one after the other", d)
+	if missed.Load() != 0 {
+		t.Fatal("Load and Limit did not run at the same time")
 	}
-	if started.Load() != 2 {
-		t.Fatalf("%d hooks ran, want 2", started.Load())
+}
+
+// rendezvous returns a function each of n callers calls once: it returns true when all n have arrived, false
+// after 2 s. Code that runs the callers one after the other never gets there, so overlap is proved without a
+// time budget.
+func rendezvous(n int32) func() bool {
+	var arrived atomic.Int32
+	all := make(chan struct{})
+	return func() bool {
+		if arrived.Add(1) == n {
+			close(all)
+		}
+		select {
+		case <-all:
+			return true
+		case <-time.After(2 * time.Second):
+			return false
+		}
 	}
 }

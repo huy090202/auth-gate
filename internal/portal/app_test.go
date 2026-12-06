@@ -472,6 +472,14 @@ func TestMemberGuardPrecedence(t *testing.T) {
 	if rec := e.get("/api/t/"+tid+"/any", e.login(t, owner, StageFull)); rec.Code != 404 {
 		t.Fatalf("member of a deleting organisation: %d %s", rec.Code, rec.Body)
 	}
+	// Not a member wins over any other error from the tenant read.
+	e.a.getMembership = func(context.Context, string, string) (Membership, error) { return Membership{}, ErrNotMember }
+	e.a.getTenant = func(context.Context, string) (Tenant, error) {
+		return Tenant{}, &webapi.Error{Status: 503, Code: "unavailable"}
+	}
+	if rec := e.get("/api/t/"+tid+"/any", e.login(t, other, StageFull)); rec.Code != 404 || code(t, rec) != "not_found" {
+		t.Fatalf("not a member with a tenant error: %d %s", rec.Code, rec.Body)
+	}
 	// Another error on the membership read is reported as it is, and the tenant error does not mask it.
 	e.a.getMembership = func(context.Context, string, string) (Membership, error) {
 		return Membership{}, &webapi.Error{Status: 503, Code: "unavailable"}
@@ -487,36 +495,60 @@ func TestMemberGuardPrecedence(t *testing.T) {
 func TestCompleteSignInWritesConcurrently(t *testing.T) {
 	e := newEnv(t)
 	u, _ := e.verified(t, "a@x.com")
-	var calls atomic.Int32
+	var calls, missed atomic.Int32
 	var resetErr, noteErr error
+	var meet func() bool
 	slow := func() {
 		calls.Add(1)
-		time.Sleep(30 * time.Millisecond)
+		if !meet() {
+			missed.Add(1)
+		}
 	}
 	e.a.resetLoginFailures = func(context.Context, string) error { slow(); return resetErr }
 	e.a.clearFail = func(context.Context, string, string) error { slow(); return nil }
 	e.a.setLastSignIn = func(context.Context, string, time.Time) error { slow(); return noteErr }
-	begin := time.Now()
+	meet = rendezvous(3)
 	if err := e.a.completeSignIn(context.Background(), u); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(begin); d >= 75*time.Millisecond {
-		t.Fatalf("completeSignIn took %s: the writes ran one after the other", d)
+	if missed.Load() != 0 {
+		t.Fatal("the writes did not run at the same time")
 	}
 	if calls.Load() != 3 {
 		t.Fatalf("%d writes, want 3", calls.Load())
 	}
 
 	noteErr = errors.New("note failed")
+	meet = rendezvous(3)
 	if err := e.a.completeSignIn(context.Background(), u); err != nil {
 		t.Fatalf("a failed last-sign-in note must stay a warning: %v", err)
 	}
 	resetErr = errors.New("reset failed")
 	calls.Store(0)
+	meet = rendezvous(3)
 	if err := e.a.completeSignIn(context.Background(), u); !errors.Is(err, resetErr) {
 		t.Fatalf("err = %v, want the reset error", err)
 	}
 	if calls.Load() != 3 {
 		t.Fatalf("%d writes after a failure, want 3: none may be skipped", calls.Load())
+	}
+}
+
+// rendezvous returns a function each of n callers calls once: it returns true when all n have arrived, false
+// after 2 s. Code that runs the callers one after the other never gets there, so overlap is proved without a
+// time budget.
+func rendezvous(n int32) func() bool {
+	var arrived atomic.Int32
+	all := make(chan struct{})
+	return func() bool {
+		if arrived.Add(1) == n {
+			close(all)
+		}
+		select {
+		case <-all:
+			return true
+		case <-time.After(2 * time.Second):
+			return false
+		}
 	}
 }
