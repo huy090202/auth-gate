@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -29,7 +30,11 @@ func NewVerify(svc *service.Service, clients *client.Service, limiter *ratelimit
 	mux.HandleFunc("DELETE /api/webauthn/credentials/{credentialId}", h.deleteCredential)
 	mux.HandleFunc("POST /api/challenges", h.beginChallenge)
 	mux.HandleFunc("POST /api/challenges/{challengeId}/verify", h.verifyChallenge)
-	return httpx.RequireKey("x-internal-access-key", clients.KeyFunc())(limitClient(limiter)(mux))
+	// The bucket read starts once the key names a client, overlapping the client read.
+	prefetch := func(ctx context.Context, clientID string) context.Context {
+		return ratelimit.WithPending(ctx, limiter.Prefetch(ctx, clientID))
+	}
+	return httpx.RequireKey("x-internal-access-key", clients.KeyFuncWith(prefetch))(limitClient(limiter)(mux))
 }
 
 type verify struct{ svc *service.Service }
