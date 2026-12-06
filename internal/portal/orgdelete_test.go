@@ -552,3 +552,16 @@ func TestResumeWithinBudgetThenFinish(t *testing.T) {
 	}
 	e.wantFinished(t, tid)
 }
+
+// Why: a deletion's membership is already dropped when the mail is sent, so a resume budget that runs out
+// inside the user read must not lose the "org-deleted" mail: the next run no longer sees that member.
+func TestMailUserSurvivesExpiredContext(t *testing.T) {
+	e := newAuthEnv(t)
+	m, _ := e.owner(t, "m@x.com", "203.0.113.2")
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	e.a.mailUser(ctx, m.ID, "org-deleted", map[string]string{"org": "Acme"})
+	if mailedTo(e, t, "org-deleted", "m@x.com") != 1 {
+		t.Fatalf("mails = %s", kinds(e.mails(t)))
+	}
+}

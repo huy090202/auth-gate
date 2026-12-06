@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/huy090202/auth-gate/internal/platform/authgate"
 	"github.com/huy090202/auth-gate/internal/platform/webapi"
@@ -135,9 +136,13 @@ func (a *App) deleteClients(ctx context.Context, tenantID string, ids []string) 
 }
 
 // mailUser sends a notice to a user in their own language. It is best effort:
-// a user who cannot be read (or is gone) is logged, not answered.
+// a user who cannot be read (or is gone) is logged, not answered. The read does not
+// follow the caller's deadline: a deletion resumed under a short budget has already
+// dropped the membership, so a lost mail would never be retried.
 func (a *App) mailUser(ctx context.Context, userID, kind string, vars map[string]string) {
-	to, err := a.Store.GetUser(ctx, userID)
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	to, err := a.Store.GetUser(readCtx, userID)
 	if err != nil {
 		slog.Warn("portal: org notice not sent", "kind", kind, "err", err)
 		return
