@@ -446,3 +446,158 @@ func TestVerifyRecoveryCodeReadsStateOnce(t *testing.T) {
 		t.Fatalf("Query calls = %d, want 1", n)
 	}
 }
+
+// raceOneToken runs verify twice at once and checks that exactly one call returned a token
+// and the other returned an error and no token.
+func raceOneToken(t *testing.T, verify func(i int) (service.Token, error)) {
+	t.Helper()
+	var wg sync.WaitGroup
+	toks := make([]service.Token, 2)
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			toks[i], errs[i] = verify(i)
+		}()
+	}
+	wg.Wait()
+	won := 0
+	for i := range 2 {
+		switch {
+		case errs[i] == nil && toks[i].Token != "":
+			won++
+		case errs[i] == nil || toks[i].Token != "":
+			t.Fatalf("call %d: token=%t err=%v, want a token or an error, not both or neither", i, toks[i].Token != "", errs[i])
+		}
+	}
+	if won != 1 {
+		t.Fatalf("%d tokens, want exactly 1 (errs %v)", won, errs)
+	}
+}
+
+// Why: the challenge is completed, reset and signed concurrently. Two callers holding the
+// same challenge and the right PIN must still get one token between them.
+func TestVerifyPINOneTokenUnderRace(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if err := f.svc.EnrollPIN(ctx, f.client, "u1", "493817"); err != nil {
+		t.Fatal(err)
+	}
+	ch, _, err := f.svc.BeginChallenge(ctx, f.client, "u1", "login", challenge.FactorPIN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raceOneToken(t, func(int) (service.Token, error) {
+		return f.svc.VerifyPIN(ctx, f.client, ch.ID, "493817")
+	})
+}
+
+// Why: two different valid codes on one challenge both get past the code check, so only the
+// challenge completion stands between the challenge and a second token.
+func TestVerifyRecoveryCodeOneTokenUnderRace(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	codes := f.newRecovery(t)
+	ch := f.recoveryChallenge(t, "login")
+	raceOneToken(t, func(i int) (service.Token, error) {
+		tok, _, err := f.svc.VerifyRecoveryCode(ctx, f.client, ch.ID, codes[i])
+		return tok, err
+	})
+}
+
+// failingComplete is the real challenge store whose Complete always fails, as when a racing
+// caller completed the challenge between this caller's Attempt and Complete.
+type failingComplete struct {
+	challenge.Store
+}
+
+func (failingComplete) Complete(context.Context, string, string, time.Time) error {
+	return challenge.ErrGone
+}
+
+// Why: signing runs alongside Complete, so a token exists before we know the challenge was
+// ours. If Complete fails, that token must be dropped.
+func TestVerifyPINNoTokenWhenCompleteFails(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if err := f.svc.EnrollPIN(ctx, f.client, "u1", "493817"); err != nil {
+		t.Fatal(err)
+	}
+	ch, _, err := f.svc.BeginChallenge(ctx, f.client, "u1", "login", challenge.FactorPIN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.svc.Challenges = failingComplete{f.svc.Challenges}
+	tok, err := f.svc.VerifyPIN(ctx, f.client, ch.ID, "493817")
+	if !errors.Is(err, challenge.ErrGone) || tok.Token != "" {
+		t.Fatalf("token=%t err=%v, want no token and ErrGone", tok.Token != "", err)
+	}
+}
+
+// pinUpdates enrolls subject, optionally fails one PIN attempt, then counts the UpdateItem
+// calls of one correct verify.
+func pinUpdates(t *testing.T, f *fixture, counter *dynamotest.Counter, subject string, failOnce bool) int {
+	t.Helper()
+	ctx := context.Background()
+	if err := f.svc.EnrollPIN(ctx, f.client, subject, "493817"); err != nil {
+		t.Fatal(err)
+	}
+	if failOnce {
+		ch, _, err := f.svc.BeginChallenge(ctx, f.client, subject, "login", challenge.FactorPIN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var vf service.VerificationFailed
+		if _, err := f.svc.VerifyPIN(ctx, f.client, ch.ID, "111222"); !errors.As(err, &vf) {
+			t.Fatalf("wrong pin err = %v", err)
+		}
+	}
+	ch, _, err := f.svc.BeginChallenge(ctx, f.client, subject, "login", challenge.FactorPIN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter.Reset()
+	if _, err := f.svc.VerifyPIN(ctx, f.client, ch.ID, "493817"); err != nil {
+		t.Fatal(err)
+	}
+	return counter.Count("UpdateItem")
+}
+
+// Why: almost every verify is by a subject with no failures; resetting a counter that is
+// already 0 cost a write on each of them.
+func TestVerifyPINSkipsResetWhenClean(t *testing.T) {
+	f, counter := newCountingFixture(t)
+	clean := pinUpdates(t, f, counter, "u1", false)
+	dirty := pinUpdates(t, f, counter, "u2", true)
+	if clean != dirty-1 {
+		t.Fatalf("UpdateItem clean=%d after-failure=%d, want clean one fewer", clean, dirty)
+	}
+}
+
+// Why: the reset now runs beside the signing; it must still land, or failures from before
+// a success would count towards the next lockout.
+func TestVerifyPINResetsAfterFailure(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if err := f.svc.EnrollPIN(ctx, f.client, "u1", "493817"); err != nil {
+		t.Fatal(err)
+	}
+	for i, p := range []string{"111222", "493817"} {
+		ch, _, err := f.svc.BeginChallenge(ctx, f.client, "u1", "login", challenge.FactorPIN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.svc.VerifyPIN(ctx, f.client, ch.ID, p)
+		if (err == nil) != (i == 1) {
+			t.Fatalf("verify %d: err = %v", i, err)
+		}
+	}
+	rec, err := f.svc.Factors.GetPIN(ctx, f.client.ID, "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.FailedCount != 0 || rec.LockedUntil != nil {
+		t.Fatalf("failedCount=%d lockedUntil=%v, want reset", rec.FailedCount, rec.LockedUntil)
+	}
+}
