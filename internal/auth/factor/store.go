@@ -338,30 +338,26 @@ func (s *dynamoStore) DeleteRecoveryCodes(ctx context.Context, clientID, subject
 		return fmt.Errorf("delete recovery codes: list: %w", err)
 	}
 	sks = append(sks, str("RCMETA"))
-	for start := 0; start < len(sks); start += batchSize {
-		end := min(start+batchSize, len(sks))
-		reqs := make([]types.WriteRequest, 0, end-start)
-		for _, sk := range sks[start:end] {
-			reqs = append(reqs, types.WriteRequest{DeleteRequest: &types.DeleteRequest{Key: map[string]types.AttributeValue{"pk": str(pk), "sk": sk}}})
-		}
-		pending := map[string][]types.WriteRequest{s.table: reqs}
-		for attempt := 0; len(pending) > 0; attempt++ {
-			if attempt >= 5 {
-				return errors.New("delete recovery codes: unprocessed deletes after retries")
-			}
-			out, err := s.c.BatchWriteItem(ctx, &dynamodb.BatchWriteItemInput{RequestItems: pending})
-			if err != nil {
-				return fmt.Errorf("delete recovery codes: %w", err)
-			}
-			pending = out.UnprocessedItems
-			if len(pending) > 0 {
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-time.After(time.Duration(attempt+1) * 50 * time.Millisecond):
+	// A set is 10 codes plus RCMETA. One transaction needs only dynamodb:DeleteItem, which the
+	// verify role has; BatchWriteItem it does not. Deleting an absent item is a no-op, so an
+	// empty subject succeeds.
+	if len(sks) > 100 {
+		return fmt.Errorf("delete recovery codes: %d items exceed one transaction", len(sks))
+	}
+	items := make([]types.TransactWriteItem, 0, len(sks))
+	for _, sk := range sks {
+		items = append(items, types.TransactWriteItem{Delete: &types.Delete{TableName: aws.String(s.table), Key: map[string]types.AttributeValue{"pk": str(pk), "sk": sk}}})
+	}
+	if _, err := s.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items}); err != nil {
+		var canceled *types.TransactionCanceledException
+		if errors.As(err, &canceled) {
+			for _, r := range canceled.CancellationReasons {
+				if aws.ToString(r.Code) == "TransactionConflict" {
+					return ErrConflict
 				}
 			}
 		}
+		return fmt.Errorf("delete recovery codes: %w", err)
 	}
 	return nil
 }
@@ -387,8 +383,8 @@ func (s *dynamoStore) UseRecoveryCode(ctx context.Context, clientID, subjectID, 
 	return true, nil
 }
 
-func (s *dynamoStore) RecoveryState(ctx context.Context, clientID, subjectID string) (RecoveryState, error) {
-	var st RecoveryState
+func (s *dynamoStore) CountRecoveryCodes(ctx context.Context, clientID, subjectID string) (int, error) {
+	n := 0
 	p := dynamodb.NewQueryPaginator(s.c, &dynamodb.QueryInput{
 		TableName:                 aws.String(s.table),
 		KeyConditionExpression:    aws.String("pk = :pk AND begins_with(sk, :rc)"),
@@ -399,10 +395,20 @@ func (s *dynamoStore) RecoveryState(ctx context.Context, clientID, subjectID str
 	for p.HasMorePages() {
 		page, err := p.NextPage(ctx)
 		if err != nil {
-			return RecoveryState{}, fmt.Errorf("recovery state: count: %w", err)
+			return 0, fmt.Errorf("count recovery codes: %w", err)
 		}
-		st.Left += int(page.Count)
+		n += int(page.Count)
 	}
+	return n, nil
+}
+
+func (s *dynamoStore) RecoveryState(ctx context.Context, clientID, subjectID string) (RecoveryState, error) {
+	var st RecoveryState
+	left, err := s.CountRecoveryCodes(ctx, clientID, subjectID)
+	if err != nil {
+		return RecoveryState{}, fmt.Errorf("recovery state: %w", err)
+	}
+	st.Left = left
 	meta, err := s.c.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(s.table), Key: rcMetaKey(clientID, subjectID), ConsistentRead: aws.Bool(true)})
 	if err != nil {
 		return RecoveryState{}, fmt.Errorf("recovery state: read meta: %w", err)
