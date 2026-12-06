@@ -101,10 +101,6 @@ The codes live in the existing AuthGate table, under the subject's partition
   - a line on the enroll page;
   - one point on that page made plain: a recovery code replaces the second factor, after the
     password, never the password.
-- **The Portal's sign-in screen** (the owner kept it on 2026-12-06): a one-line hint under the form.
-  EN: "Lost your PIN or passkey? Sign in with your password, then choose a recovery code." VI:
-  "Mất PIN hoặc passkey? Đăng nhập bằng mật khẩu, rồi chọn mã khôi phục." The owner typed a
-  recovery code into the password field on 2026-12-06, and the hint prevents that.
 
 ## 5. Not in scope
 

@@ -14,11 +14,9 @@ checks them as a third factor, through the existing challenge flow, with a token
 - Using a code is one conditional delete. Replacing a set is one versioned transaction.
 - The service and handler add a `recovery_code` factor beside `pin` and `webauthn`.
 
-**Tech Stack:** Go and DynamoDB (aws-sdk-go-v2), tested on DynamoDB Local; Bruno; `cmd/smoke`;
-React (portal-web) for one hint line.
+**Tech Stack:** Go and DynamoDB (aws-sdk-go-v2), tested on DynamoDB Local; Bruno; `cmd/smoke`.
 
-**Spec:** `docs/superpowers/specs/2026-12-06-recovery-codes-design.md`. The owner kept the
-Portal sign-in hint.
+**Spec:** `docs/superpowers/specs/2026-12-06-recovery-codes-design.md`.
 
 ## Global Constraints
 
@@ -53,9 +51,6 @@ Portal sign-in hint.
   counter on `RCMETA`. The PIN's counter is never touched by codes, and the reverse also holds.
   A correct code resets the codes' counter.
 - **Never exposed:** no code and no hash appears in a log, an error or an audit entry.
-- **Portal hint,** under the sign-in form:
-  - EN: `Lost your PIN or passkey? Sign in with your password, then choose a recovery code.`
-  - VI: `Mất PIN hoặc passkey? Đăng nhập bằng mật khẩu, rồi chọn mã khôi phục.`
 - **Engineering rules:**
   - Tests only where a failure would do real harm, each with a `// Why:` comment.
   - English. Conventional Commits with the trailer
@@ -241,15 +236,3 @@ func (s *Service) VerifyRecoveryCode(ctx context.Context, c client.Client, chall
 - [ ] **Step 1:** make the changes. `go build ./cmd/smoke`, then `pnpm run check` exits 0. Bruno
   runs in CI smoke, not locally.
 - [ ] **Step 2: Commit** `feat(smoke): recovery code round trip; docs: recovery codes`.
-
-### Task 5: The Portal sign-in hint
-
-**Files:**
-- `portal-web/src/screens/SignIn.tsx`: one dimmed line under the form, with the text from
-  Global Constraints.
-- `portal-web/src/strings.ts`: EN and VI, in a `signIn` key such as `recoveryHint`.
-
-- [ ] **Step 1:** add the line and the strings. No new test is needed: the strings test checks
-  EN/VI parity.
-- [ ] **Step 2:** `pnpm --filter portal-web test` and `pnpm run check` exit 0.
-- [ ] **Step 3: Commit** `feat(portal): the sign-in screen says where a recovery code goes`.
