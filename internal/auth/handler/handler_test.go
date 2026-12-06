@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -472,7 +473,7 @@ func TestTwoClientsAreIsolated(t *testing.T) {
 	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &ch) != nil {
 		t.Fatalf("challenge: %d %s", w.Code, w.Body)
 	}
-	if w := e.call(a); w.Body.String() != "{\"pin\":false,\"webauthn\":[]}\n" {
+	if w := e.call(a); w.Body.String() != "{\"pin\":false,\"webauthn\":[],\"recoveryCodesLeft\":0}\n" {
 		t.Fatalf("A sees B's factors: %s", w.Body)
 	}
 	if w := do(e.verify, http.MethodPost, "/api/challenges", a, `{"subjectId":"u1","purpose":"login","factor":"pin"}`); w.Code != http.StatusNotFound {
@@ -664,7 +665,7 @@ func TestPortalIsolation(t *testing.T) {
 		if tg.key == "" {
 			continue
 		}
-		if w := e.call(tg.key); w.Code != http.StatusOK || w.Body.String() != "{\"pin\":true,\"webauthn\":[]}\n" {
+		if w := e.call(tg.key); w.Code != http.StatusOK || w.Body.String() != "{\"pin\":true,\"webauthn\":[],\"recoveryCodesLeft\":0}\n" {
 			t.Errorf("%s: key or PIN lost: %d %s", tg.name, w.Code, w.Body)
 		}
 	}
@@ -921,4 +922,56 @@ func TestAdminListByOwner(t *testing.T) {
 		}
 	}
 	wantError(t, e.admin_(http.MethodGet, "/api/clients?owner=bad", ""), http.StatusBadRequest, "invalid_owner")
+}
+
+// Why: a verify body that carries two factors is ambiguous; accepting it by picking one would
+// let a caller probe a PIN and a code in one request. It must be refused before any attempt is spent.
+func TestVerifyBodyExactlyOne(t *testing.T) {
+	e := newEnv(t)
+	_, key := e.newClient(t, fast())
+	w := do(e.verify, http.MethodPost, "/api/challenges/c1/verify", key, `{"pin":"493817","recoveryCode":"AAAAA-AAAAA"}`)
+	wantError(t, w, http.StatusBadRequest, "invalid_json")
+}
+
+// Why: the routes are the contract integrators code against: the 201 body is the only time the
+// codes are shown, and the count in the factors view is how a UI knows to prompt for new ones.
+func TestRecoveryRoutes(t *testing.T) {
+	e := newEnv(t)
+	_, key := e.newClient(t, fast())
+	left := func() int {
+		w := do(e.verify, http.MethodGet, "/api/factors/u1", key, "")
+		var v struct {
+			RecoveryCodesLeft int `json:"recoveryCodesLeft"`
+		}
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &v) != nil {
+			t.Fatalf("factors: %d %s", w.Code, w.Body)
+		}
+		return v.RecoveryCodesLeft
+	}
+	if n := left(); n != 0 {
+		t.Fatalf("before generate: left = %d", n)
+	}
+	w := do(e.verify, http.MethodPost, "/api/factors/recovery-codes", key, `{"subjectId":"u1"}`)
+	var b struct {
+		Codes []string `json:"codes"`
+		Left  int      `json:"recoveryCodesLeft"`
+	}
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &b) != nil || len(b.Codes) != 10 || b.Left != 10 {
+		t.Fatalf("generate: %d %s", w.Code, w.Body)
+	}
+	format := regexp.MustCompile(`^[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$`)
+	for _, c := range b.Codes {
+		if !format.MatchString(c) {
+			t.Fatalf("code %q has the wrong format", c)
+		}
+	}
+	if n := left(); n != 10 {
+		t.Fatalf("after generate: left = %d", n)
+	}
+	if w := do(e.verify, http.MethodDelete, "/api/factors/recovery-codes/u1", key, ""); w.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", w.Code, w.Body)
+	}
+	if n := left(); n != 0 {
+		t.Fatalf("after delete: left = %d", n)
+	}
 }

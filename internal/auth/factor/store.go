@@ -377,6 +377,11 @@ func (s *dynamoStore) UseRecoveryCode(ctx context.Context, clientID, subjectID, 
 		if errors.As(err, &cond) {
 			return false, nil
 		}
+		// An in-flight replace transaction holds the item: report it as a lost race.
+		var conflict *types.TransactionConflictException
+		if errors.As(err, &conflict) {
+			return false, ErrConflict
+		}
 		return false, fmt.Errorf("use recovery code: %w", err)
 	}
 	return true, nil
@@ -422,6 +427,10 @@ func (s *dynamoStore) RecordRecoveryFailure(ctx context.Context, clientID, subje
 		ReturnValues:              types.ReturnValueUpdatedNew,
 	})
 	if err != nil {
+		var conflict *types.TransactionConflictException
+		if errors.As(err, &conflict) {
+			return 0, nil, ErrConflict
+		}
 		return 0, nil, fmt.Errorf("record recovery failure: %w", err)
 	}
 	count := int(getN(out.Attributes, "failedCount"))

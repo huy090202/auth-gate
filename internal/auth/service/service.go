@@ -5,6 +5,8 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,7 @@ import (
 	"github.com/huy090202/auth-gate/internal/auth/token"
 	"github.com/huy090202/auth-gate/internal/auth/webauthn"
 	"github.com/huy090202/auth-gate/internal/platform/id"
+	"github.com/huy090202/auth-gate/internal/platform/recoverycode"
 )
 
 const (
@@ -48,8 +51,9 @@ type Token struct {
 
 // FactorsView lists what a subject has enrolled. WebAuthn is never nil.
 type FactorsView struct {
-	PIN      bool             `json:"pin"`
-	WebAuthn []CredentialView `json:"webauthn"`
+	PIN               bool             `json:"pin"`
+	WebAuthn          []CredentialView `json:"webauthn"`
+	RecoveryCodesLeft int              `json:"recoveryCodesLeft"`
 }
 
 // CredentialView is the public view of a passkey. LastUsedAt is null until first use.
@@ -120,7 +124,48 @@ func (s *Service) ListFactors(ctx context.Context, c client.Client, subjectID st
 			CredentialID: cr.ID, CreatedAt: cr.CreatedAt, LastUsedAt: cr.LastUsedAt,
 		})
 	}
+	st, err := s.Factors.RecoveryState(ctx, c.ID, subjectID)
+	if err != nil {
+		return FactorsView{}, err
+	}
+	view.RecoveryCodesLeft = st.Left
 	return view, nil
+}
+
+// recoveryHash is the stored form of a code: it binds the client and the subject, and it is
+// computed on the normalised code so case, spaces and the dash do not matter.
+func recoveryHash(clientID, subjectID, code string) string {
+	sum := sha256.Sum256([]byte(clientID + "|" + subjectID + "|" + recoverycode.Normalise(code)))
+	return hex.EncodeToString(sum[:])
+}
+
+// GenerateRecoveryCodes replaces the subject's recovery codes with a new set and returns it.
+// The codes are shown only here; the old ones stop working at once. A lost race with another
+// regeneration is factor.ErrConflict.
+func (s *Service) GenerateRecoveryCodes(ctx context.Context, c client.Client, subjectID string) ([]string, error) {
+	if err := validateIDs(subjectID); err != nil {
+		return nil, err
+	}
+	codes, err := recoverycode.New()
+	if err != nil {
+		return nil, err
+	}
+	hashes := make([]string, len(codes))
+	for i, code := range codes {
+		hashes[i] = recoveryHash(c.ID, subjectID, code)
+	}
+	if err := s.Factors.ReplaceRecoveryCodes(ctx, c.ID, subjectID, hashes); err != nil {
+		return nil, err
+	}
+	return codes, nil
+}
+
+// DeleteRecoveryCodes removes the subject's recovery codes; it is idempotent.
+func (s *Service) DeleteRecoveryCodes(ctx context.Context, c client.Client, subjectID string) error {
+	if err := validateIDs(subjectID); err != nil {
+		return err
+	}
+	return s.Factors.DeleteRecoveryCodes(ctx, c.ID, subjectID)
 }
 
 // lockedPIN loads the subject's PIN and reports an active lock as Locked.
@@ -179,6 +224,18 @@ func (s *Service) BeginChallenge(ctx context.Context, c client.Client, subjectID
 			return challenge.Challenge{}, nil, err
 		}
 		return ch, assertion, nil
+	case challenge.FactorRecoveryCode:
+		st, err := s.Factors.RecoveryState(ctx, c.ID, subjectID)
+		if err != nil {
+			return challenge.Challenge{}, nil, err
+		}
+		if st.Left == 0 {
+			return challenge.Challenge{}, nil, ErrFactorNotFound
+		}
+		if st.LockedUntil != nil && st.LockedUntil.After(now) {
+			return challenge.Challenge{}, nil, Locked{Until: *st.LockedUntil}
+		}
+		ch.MaxAttempts = c.PinPolicy.MaxAttempts
 	default:
 		return challenge.Challenge{}, nil, ErrWrongFactor
 	}
@@ -234,6 +291,67 @@ func (s *Service) VerifyPIN(ctx context.Context, c client.Client, challengeID, p
 		slog.Error("reset pin failures", "client", c.ID, "err", err)
 	}
 	return s.issue(ctx, c, ch, now)
+}
+
+// VerifyRecoveryCode spends one attempt on the challenge and, on a correct unused code,
+// consumes the code, completes the challenge and issues the assertion token. It also returns
+// how many codes the subject has left. The code is never logged or returned in an error.
+func (s *Service) VerifyRecoveryCode(ctx context.Context, c client.Client, challengeID, code string) (Token, int, error) {
+	if err := validateIDs(challengeID); err != nil {
+		return Token{}, 0, err
+	}
+	now := s.now()
+	ch, err := s.Challenges.Attempt(ctx, c.ID, challengeID, now)
+	if err != nil {
+		return Token{}, 0, err
+	}
+	if ch.Factor != challenge.FactorRecoveryCode {
+		return Token{}, 0, ErrWrongFactor
+	}
+	st, err := s.Factors.RecoveryState(ctx, c.ID, ch.SubjectID)
+	if err != nil {
+		return Token{}, 0, err
+	}
+	if st.Left == 0 {
+		return Token{}, 0, ErrFactorNotFound
+	}
+	if st.LockedUntil != nil && st.LockedUntil.After(now) {
+		return Token{}, 0, Locked{Until: *st.LockedUntil}
+	}
+	ok, err := s.Factors.UseRecoveryCode(ctx, c.ID, ch.SubjectID, recoveryHash(c.ID, ch.SubjectID, code))
+	if err != nil {
+		return Token{}, 0, err
+	}
+	if !ok {
+		lockout := time.Duration(c.PinPolicy.LockoutSec) * time.Second
+		_, until, err := s.Factors.RecordRecoveryFailure(ctx, c.ID, ch.SubjectID, c.PinPolicy.MaxAttempts, lockout, now)
+		if err != nil {
+			return Token{}, 0, err
+		}
+		if until != nil {
+			return Token{}, 0, Locked{Until: *until}
+		}
+		return Token{}, 0, VerificationFailed{AttemptsRemaining: ch.MaxAttempts - ch.Attempts}
+	}
+	// The code is spent; from here on a failure must not cost the caller the token.
+	if err := s.Challenges.Complete(ctx, c.ID, ch.ID, now); err != nil {
+		return Token{}, 0, err
+	}
+	if err := s.Factors.ResetRecoveryFailures(ctx, c.ID, ch.SubjectID); err != nil {
+		slog.Error("reset recovery failures", "client", c.ID, "err", err)
+	}
+	// Best value if the re-read fails: the count read before use, minus the code just spent.
+	left := st.Left - 1
+	if after, err := s.Factors.RecoveryState(ctx, c.ID, ch.SubjectID); err != nil {
+		slog.Error("recovery state after use", "client", c.ID, "err", err)
+	} else {
+		left = after.Left
+	}
+	tok, err := s.issue(ctx, c, ch, now)
+	if err != nil {
+		return Token{}, 0, err
+	}
+	return tok, left, nil
 }
 
 // VerifyWebAuthn spends one attempt on the challenge and, on a valid
