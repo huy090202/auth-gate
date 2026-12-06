@@ -67,10 +67,22 @@ func run(base, adminKey string) (err error) {
 	key := created.AccessKey
 	fmt.Println("ok client created", created.ClientID)
 
-	// The client is deleted on every exit path, so a failed run leaves nothing
+	subject := "smoke-" + randHex(6)
+
+	// The subject is purged, then the client is deleted, on every exit path, so a failed run leaves nothing
 	// behind. A run that got this far otherwise must also see the delete answer 204
 	// and the deleted client's key stop working.
 	defer func() {
+		// Purge first: the delete removes the client, and the purge needs it to exist.
+		perr := api.call("DELETE", "/api/clients/"+created.ClientID+"/subjects/"+subject, adminKey, nil, http.StatusNoContent, nil)
+		if perr != nil {
+			fmt.Fprintln(os.Stderr, "cleanup: purge subject:", perr)
+			if err == nil {
+				err = fmt.Errorf("purge subject: %w", perr)
+			}
+		} else {
+			fmt.Println("ok subject purged")
+		}
 		derr := api.call("DELETE", "/api/clients/"+created.ClientID, adminKey, nil, http.StatusNoContent, nil)
 		if derr != nil {
 			fmt.Fprintln(os.Stderr, "cleanup: delete client", created.ClientID+":", derr)
@@ -90,7 +102,6 @@ func run(base, adminKey string) (err error) {
 		fmt.Println("ok deleted client key refused")
 	}()
 
-	subject := "smoke-" + randHex(6)
 	rp := virtualwebauthn.RelyingParty{Name: "smoke", ID: rpID, Origin: origin}
 	auth := virtualwebauthn.NewAuthenticator()
 	cred := virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2)
