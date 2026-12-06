@@ -78,15 +78,14 @@ type Pending struct {
 }
 
 // Prefetch starts the read Allow would make first, so the caller can overlap it
-// with its own work and pass the result to AllowPrefetched. The read ignores
-// ctx's cancellation: a request that ends early must not leave a context error
-// behind for a later AllowPrefetched to count as a DynamoDB failure.
+// with its own work and pass the result to AllowPrefetched. The read runs under
+// ctx, so it keeps the request's deadline and stops when the request ends; a
+// read cut short that way is the same failure Allow would meet on that ctx.
 func (l *Limiter) Prefetch(ctx context.Context, key string) *Pending {
 	p := &Pending{key: key, done: make(chan struct{})}
-	rctx := context.WithoutCancel(ctx)
 	go func() {
 		defer close(p.done)
-		p.b, p.err = l.read(rctx, dynamo.Key("RL#"+key, "META"))
+		p.b, p.err = l.read(ctx, dynamo.Key("RL#"+key, "META"))
 	}()
 	return p
 }
