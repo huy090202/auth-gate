@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,12 +16,16 @@ import (
 	"github.com/huy090202/auth-gate/internal/platform/auditlog"
 	"github.com/huy090202/auth-gate/internal/platform/authgate"
 	"github.com/huy090202/auth-gate/internal/platform/httpx"
+	"github.com/huy090202/auth-gate/internal/platform/id"
 	"github.com/huy090202/auth-gate/internal/platform/portalapi"
 	"github.com/huy090202/auth-gate/internal/platform/webapi"
 )
 
 // ownerEnrichTimeout bounds the AuthGate owners call that enriches one tenants page, well under the Lambda timeout.
 const ownerEnrichTimeout = 8 * time.Second
+
+// ownersBatch is the most ids one AuthGate owners call takes.
+const ownersBatch = 50
 
 // portalError turns a Portal failure into the Console's answer. The Portal being down
 // or misconfigured is 502 and the cause stays in the log; its own 4xx answers pass through.
@@ -242,14 +247,14 @@ func (a *App) listTenants(w http.ResponseWriter, r *http.Request) error {
 	byID := map[string][]map[string]any{}
 	for _, row := range rows {
 		tid, _ := row["tenantId"].(string)
-		if !clientIDRE.MatchString(tid) {
+		if id.ValidateULID(tid) != nil { // the service's own rule: one odd id would fail the whole batch
 			continue
 		}
 		ids = append(ids, tid)
 		byID[tid] = append(byID[tid], row)
 	}
-	if len(ids) > 0 {
-		a.addOwnerCounts(ctx, ids, byID)
+	for chunk := range slices.Chunk(ids, ownersBatch) {
+		a.addOwnerCounts(ctx, chunk, byID)
 	}
 	out := map[string]any{"tenants": rows}
 	if c, ok := page["nextCursor"]; ok {
@@ -260,10 +265,11 @@ func (a *App) listTenants(w http.ResponseWriter, r *http.Request) error {
 }
 
 // addOwnerCounts fills the rows' client count and quota from one owners call. A failed
-// or malformed answer leaves every row without them.
+// or malformed answer leaves the rows of these ids without them.
 func (a *App) addOwnerCounts(ctx context.Context, ids []string, byID map[string][]map[string]any) {
 	raw, err := a.AuthGate.GetOwners(ctx, ids)
 	if err != nil {
+		slog.Warn("console: owner counts", "err", err)
 		return
 	}
 	var resp struct {

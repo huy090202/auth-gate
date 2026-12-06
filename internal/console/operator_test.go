@@ -412,3 +412,71 @@ func TestTenantListOneOwnersCall(t *testing.T) {
 		}
 	}
 }
+
+// ownersCallsDeps returns the Console deps with an AuthGate client that records every batched owners call.
+func ownersCallsDeps(h *consoletest.Harness, calls *[]string, mu *sync.Mutex) console.Deps {
+	d := h.Deps
+	hc := *h.AuthGate.HTTP
+	hc.Transport = hookTransport{hc.Transport, func(r *http.Request) {
+		if strings.Contains(r.URL.Path, "/api/owners") {
+			mu.Lock()
+			*calls = append(*calls, r.URL.Query().Get("ids"))
+			mu.Unlock()
+		}
+	}}
+	d.AuthGate = &authgate.Client{BaseURL: h.AuthGateURL, ClientKey: h.ClientKey, AdminKey: consoletest.AdminKey, HTTP: &hc}
+	return d
+}
+
+// Why: one id that has the ULID shape but fails the service's strict parse must not turn the batch into a 400 and strip every row of its counts.
+func TestTenantListOddIDKeepsOtherCounts(t *testing.T) {
+	h := consoletest.New(t)
+	b, _ := fullAdmin(t, h, "ada", console.RoleAdmin)
+	odd := "8" + strings.Repeat("0", 25) // matches clientIDRE, but ulid.ParseStrict refuses a first character above 7
+	h.Portal.AddTenant(consoletest.FakeTenant{TenantID: odd, Name: "Odd"})
+	good := h.Portal.AddTenant(consoletest.FakeTenant{Name: "Good"})
+	var mu sync.Mutex
+	var calls []string
+	b2 := h.BrowserFor(console.New(ownersCallsDeps(h, &calls, &mu)))
+	b2.SetCookie(b.CookieValue())
+	r := b2.Do("GET", "/api/tenants", nil)
+	want(t, r, 200, "")
+	var page struct {
+		Tenants []struct {
+			TenantID    string `json:"tenantId"`
+			ClientQuota *int   `json:"clientQuota"`
+		} `json:"tenants"`
+	}
+	if err := json.Unmarshal(r.Body, &page); err != nil || len(page.Tenants) != 2 {
+		t.Fatalf("page: %v %s", err, r.Body)
+	}
+	for _, row := range page.Tenants {
+		if (row.TenantID == good) != (row.ClientQuota != nil) {
+			t.Fatalf("row %s: quota %v", row.TenantID, row.ClientQuota)
+		}
+	}
+	if len(calls) != 1 || strings.Contains(calls[0], odd) {
+		t.Fatalf("owner calls: %q", calls)
+	}
+}
+
+// Why: the owners route takes at most 50 ids; a bigger page has to be split, not refused.
+func TestTenantListSplitsOwnersCalls(t *testing.T) {
+	h := consoletest.New(t)
+	b, _ := fullAdmin(t, h, "ada", console.RoleAdmin)
+	for i := range 51 {
+		h.Portal.AddTenant(consoletest.FakeTenant{Name: "T" + strconv.Itoa(i)})
+	}
+	var mu sync.Mutex
+	var calls []string
+	b2 := h.BrowserFor(console.New(ownersCallsDeps(h, &calls, &mu)))
+	b2.SetCookie(b.CookieValue())
+	r := b2.Do("GET", "/api/tenants", nil)
+	want(t, r, 200, "")
+	if len(calls) != 2 {
+		t.Fatalf("owner calls: %d", len(calls))
+	}
+	if n := strings.Count(string(r.Body), "clientQuota"); n != 51 {
+		t.Fatalf("rows with counts: %d", n)
+	}
+}
