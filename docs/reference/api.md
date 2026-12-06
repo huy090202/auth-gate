@@ -171,7 +171,7 @@ role, under the client key ([memo](../memo/recovery-codes.md)).
 | `DELETE /api/factors/recovery-codes/{subjectId}` | Remove the set: `204`, also when there is none. |
 | `GET /api/factors/{subjectId}` | Now also carries `recoveryCodesLeft`. |
 | `POST /api/challenges` | Body `factor: "recovery_code"`. `404 factor_not_found` when no codes are left, `423 locked` while the codes are locked. |
-| `POST /api/challenges/{id}/verify` | Body `{recoveryCode}`: exactly one of `pin`, `credential` and `recoveryCode`, otherwise `400 invalid_json`. A right code answers `200 {token, expiresAt, factor: "recovery_code", recoveryCodesLeft}` and is spent. |
+| `POST /api/challenges/{id}/verify` | Body `{recoveryCode}`: exactly one of `pin`, `credential` and `recoveryCode`, otherwise `400 invalid_json`. A right code answers `200 {token, expiresAt, factor: "recovery_code", recoveryCodesLeft}` and is spent; if issuing the token then fails, the caller gets an error and the code stays spent (the other codes are kept). |
 
 A code is ten characters of Crockford base32 shown as `XXXXX-XXXXX`; input is upper-cased
 and spaces and dashes are ignored. A wrong or spent code answers `400 verification_failed

@@ -69,8 +69,12 @@ The codes live in the existing AuthGate table, under the subject's partition
 `S#<clientId>#<subjectId>`:
 
 - **One code:** `RC#<hash>`, where `hash = hex(sha256(clientId + "|" + subjectId + "|" + normalised))`.
-  A fast hash is enough because each code holds about 50 random bits. Argon2 is kept for the
-  short PIN.
+  Each code holds about 50 random bits, so Argon2 is not needed per verify, but a fast hash does
+  not stop an offline search of a stolen table: SHA-256 at about 2e10 hashes a second on one GPU
+  needs roughly 15 GPU-hours per subject, and about 1.5 GPU-hours to the first of ten live
+  codes. The ids in the hashed string only stop precomputation. It is still stronger than the
+  argon2-hashed six-digit PIN beside it. An HMAC with a server-side pepper (SSM or KMS) is the
+  follow-up that would make a table-only leak useless. Argon2 is kept for the short PIN.
 - **The set's state:** `RCMETA`, holding `version`, `failedCount` and `lockedUntil`.
 - **Using a code:** one `DeleteItem` on `RC#<hash>` with `attribute_exists(pk)`. Of two racing
   requests with the same code, exactly one wins. The loser gets the wrong-code answer.
