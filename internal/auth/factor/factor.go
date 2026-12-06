@@ -71,10 +71,12 @@ type Store interface {
 	// in one transaction conditioned on the version read; a lost race returns ErrConflict.
 	// It also zeroes failedCount and clears lockedUntil. The hashes are made by the caller.
 	ReplaceRecoveryCodes(ctx context.Context, clientID, subjectID string, hashes []string) error
-	// DeleteRecoveryCodes removes every RC# item and RCMETA; idempotent.
+	// DeleteRecoveryCodes removes every RC# item and RCMETA in one transaction; idempotent.
 	DeleteRecoveryCodes(ctx context.Context, clientID, subjectID string) error
 	// UseRecoveryCode deletes RC#<hash> on attribute_exists; false when it was not there.
 	UseRecoveryCode(ctx context.Context, clientID, subjectID, hash string) (bool, error)
+	// CountRecoveryCodes counts RC# items only (Select COUNT); it does not read RCMETA.
+	CountRecoveryCodes(ctx context.Context, clientID, subjectID string) (int, error)
 	// RecoveryState counts RC# items (Select COUNT, begins_with) and reads RCMETA.
 	RecoveryState(ctx context.Context, clientID, subjectID string) (RecoveryState, error)
 	// RecordRecoveryFailure mirrors RecordPINFailure on RCMETA: post-increment count; reaching

@@ -124,11 +124,11 @@ func (s *Service) ListFactors(ctx context.Context, c client.Client, subjectID st
 			CredentialID: cr.ID, CreatedAt: cr.CreatedAt, LastUsedAt: cr.LastUsedAt,
 		})
 	}
-	st, err := s.Factors.RecoveryState(ctx, c.ID, subjectID)
+	left, err := s.Factors.CountRecoveryCodes(ctx, c.ID, subjectID)
 	if err != nil {
 		return FactorsView{}, err
 	}
-	view.RecoveryCodesLeft = st.Left
+	view.RecoveryCodesLeft = left
 	return view, nil
 }
 
@@ -333,7 +333,9 @@ func (s *Service) VerifyRecoveryCode(ctx context.Context, c client.Client, chall
 		}
 		return Token{}, 0, VerificationFailed{AttemptsRemaining: ch.MaxAttempts - ch.Attempts}
 	}
-	// The code is spent; from here on a failure must not cost the caller the token.
+	// The code is spent. If Complete or issue fails from here on, the caller gets an error and
+	// the code stays spent; the subject keeps the other codes. We do not put it back: a re-put
+	// could resurrect a code across a regeneration.
 	if err := s.Challenges.Complete(ctx, c.ID, ch.ID, now); err != nil {
 		return Token{}, 0, err
 	}
@@ -616,8 +618,8 @@ func (s *Service) UnsuspendOwner(ctx context.Context, tenantID string) (client.O
 	return s.Clients.Unsuspend(ctx, tenantID)
 }
 
-// PurgeSubject deletes the subject's PIN and every passkey of an existing
-// client. Pending challenges die by TTL.
+// PurgeSubject deletes the subject's PIN, every passkey and the recovery codes
+// (with their RCMETA) of an existing client. Pending challenges die by TTL.
 func (s *Service) PurgeSubject(ctx context.Context, clientID, subjectID string) error {
 	if err := validateIDs(clientID, subjectID); err != nil {
 		return err
