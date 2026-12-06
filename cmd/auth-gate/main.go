@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/aws/aws-lambda-go/lambda"
-	"github.com/aws/aws-sdk-go-v2/aws"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/awslabs/aws-lambda-go-api-proxy/httpadapter"
@@ -45,6 +44,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("load aws config: %v", err)
 	}
+	// Every parameter this role needs is read at once, with one client.
+	var secretNames []string
+	if cfg.Role == config.RoleAdmin {
+		secretNames = append(secretNames, cfg.AdminKeyParam, cfg.PortalKeyParam)
+	}
+	// jwks is public; verify and admin only answer requests that came through CloudFront.
+	if cfg.Role != config.RoleJWKS {
+		secretNames = append(secretNames, cfg.OriginVerifyParam)
+	}
+	secrets := mustSecrets(ctx, ssmx.NewReader(awsCfg), secretNames...)
 	var h http.Handler
 	switch cfg.Role {
 	case config.RoleVerify:
@@ -60,8 +69,8 @@ func main() {
 	case config.RoleAdmin:
 		svc := newService(mustDynamo(ctx, cfg), cfg, nil)
 		h = adminRole(
-			handler.NewAdmin(svc, mustSecret(ctx, awsCfg, cfg.AdminKeyParam)),
-			handler.NewPortal(svc, mustSecret(ctx, awsCfg, cfg.PortalKeyParam)),
+			handler.NewAdmin(svc, secrets[0]),
+			handler.NewPortal(svc, secrets[1]),
 		)
 	case config.RoleJWKS:
 		var signers []token.Signer
@@ -75,9 +84,8 @@ func main() {
 		}
 		h = handler.NewJWKS(signers...)
 	}
-	// jwks is public; verify and admin only answer requests that came through CloudFront.
 	if cfg.Role != config.RoleJWKS {
-		h = httpx.RequireKey("x-origin-verify", httpx.StaticKey(mustSecret(ctx, awsCfg, cfg.OriginVerifyParam)))(h)
+		h = httpx.RequireKey("x-origin-verify", httpx.StaticKey(secrets[len(secrets)-1]))(h)
 	}
 	// A Function URL sends the API Gateway v2 (HTTP API) payload.
 	lambda.Start(httpadapter.NewV2(h).ProxyWithContext)
@@ -154,14 +162,12 @@ func mustLocalSigner() *token.LocalSigner {
 	return s
 }
 
-// mustSecret reads an SSM parameter (SecureString or String) at cold start; empty is fatal.
-func mustSecret(ctx context.Context, awsCfg aws.Config, name string) string {
-	v, err := ssmx.GetSecureString(ctx, awsCfg, name)
+// mustSecrets reads SSM parameters at cold start, concurrently, in the order
+// given; a failure or an empty value is fatal.
+func mustSecrets(ctx context.Context, r *ssmx.Reader, names ...string) []string {
+	v, err := r.GetAll(ctx, names...)
 	if err != nil {
 		log.Fatal(err)
-	}
-	if v == "" {
-		log.Fatalf("ssm parameter %s is empty", name)
 	}
 	return v
 }

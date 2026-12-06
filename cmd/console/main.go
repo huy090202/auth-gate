@@ -51,6 +51,7 @@ func main() {
 		}
 	}
 	var awsCfg aws.Config
+	var secrets []string
 	var adminKey, clientKey, operatorKey string
 	var avatars avatar.Store
 	var devAvatars *avatar.Dir
@@ -65,9 +66,10 @@ func main() {
 		if err != nil {
 			log.Fatalf("load aws config: %v", err)
 		}
-		adminKey = mustSecret(ctx, awsCfg, cfg.AdminKeyParam)
-		clientKey = mustSecret(ctx, awsCfg, cfg.ClientKeyParam)
-		operatorKey = mustSecret(ctx, awsCfg, cfg.PortalOperatorKeyParam)
+		// Every parameter is read at once, with one client.
+		secrets = mustSecrets(ctx, ssmx.NewReader(awsCfg),
+			cfg.AdminKeyParam, cfg.ClientKeyParam, cfg.PortalOperatorKeyParam, cfg.OriginVerifyParam)
+		adminKey, clientKey, operatorKey = secrets[0], secrets[1], secrets[2]
 		s3c := s3.NewFromConfig(awsCfg)
 		avatars = avatar.NewS3(s3c, s3.NewPresignClient(s3c), cfg.AvatarBucket)
 	}
@@ -94,20 +96,17 @@ func main() {
 	}
 
 	// Only requests that came through CloudFront carry the shared origin secret.
-	verify := mustSecret(ctx, awsCfg, cfg.OriginVerifyParam)
-	h = httpx.RequireKey("x-origin-verify", httpx.StaticKey(verify))(h)
+	h = httpx.RequireKey("x-origin-verify", httpx.StaticKey(secrets[3]))(h)
 	// A Function URL sends the API Gateway v2 (HTTP API) payload.
 	lambda.Start(httpadapter.NewV2(h).ProxyWithContext)
 }
 
-// mustSecret reads an SSM parameter at cold start; an empty value is fatal.
-func mustSecret(ctx context.Context, awsCfg aws.Config, name string) string {
-	v, err := ssmx.GetSecureString(ctx, awsCfg, name)
+// mustSecrets reads SSM parameters at cold start, concurrently, in the order
+// given; a failure or an empty value is fatal.
+func mustSecrets(ctx context.Context, r *ssmx.Reader, names ...string) []string {
+	v, err := r.GetAll(ctx, names...)
 	if err != nil {
 		log.Fatal(err)
-	}
-	if v == "" {
-		log.Fatalf("ssm parameter %s is empty", name)
 	}
 	return v
 }
