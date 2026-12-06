@@ -17,15 +17,15 @@ ADMIN_PROFILE=default scripts/perf/loadtest.sh --memory 256,1024,1769 -- -ramp
   is read from SSM and goes to the child process only; nothing secret is printed.
 - Default rates are 5, 10 and 20 verifications a second, 3 minutes each (`-rates`, `-step`).
   `-ramp` then adds 5 a second each minute until the server degrades or a cap is reached.
-- Caps: at most 50 verifications a second, 5 minutes per rate and 200000 requests per run.
-  `--i-know` lifts them. The script refuses `-max-*`, `-base-url` and `-out` after `--`.
+- Caps: at most 50 verifications a second, 5 minutes per rate, and 200000 verifications per run, and the run is repeated for each `--memory` value.
+  `--i-know` lifts them. The script refuses `-max-*`, `-base-url`, `-out` and `-cleanup` after `--`.
 - `--memory a,b,c` sets the verify function's memory to each size in turn, runs the whole plan
   for each, prints the Lambda duration and the access line numbers for that window, and restores
   the original size on every exit path. If the restore fails, the script prints the
   `update-function-configuration` command to run by hand.
-- The script prints a plan and an estimate (0.000025 USD per verification, per memory value) and
+- The script prints a plan and an estimate (0.00005 USD per verification, per memory value) and
   asks for a typed confirmation before it starts. With `-ramp` the estimate counts the fixed
-  rates only; the ramp adds more, bounded by the request cap.
+  rates only; the ramp adds more, bounded by the verification cap.
 - A run killed hard can leave a client named `loadtest-*`. Remove it with
   `ADMIN_KEY=... go run ./cmd/loadtest -base-url <url> -cleanup`.
 

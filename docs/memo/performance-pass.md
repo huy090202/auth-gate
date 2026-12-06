@@ -45,8 +45,9 @@ test is the real measure.
 
 ## Why the last suspension became an item
 
-The page used to search the audit for the latest `tenant-suspend` or `user-suspend`, this month and the
-one before, for every tenant or user it showed. That is a query per row on the slowest list. Now each
+The tenant page and the user page used to search the audit for the latest `tenant-suspend` or
+`user-suspend`: up to 10 audit pages in each of two months, on every view of one tenant or one user.
+That search was not run per row of a list, but it was the slowest part of those two pages. Now each
 suspension also writes one item, `LASTSUSPEND#<target>` with the action as sort key, and the page reads
 it by key.
 

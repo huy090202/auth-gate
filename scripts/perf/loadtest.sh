@@ -70,11 +70,11 @@ for r in "${rate_list[@]}"; do
   planned=$((planned + r * secs))
 done
 
-# Cost: 0.000025 USD per verification, per memory value, rounded up to the cent.
+# Cost: 0.00005 USD per verification (verify Lambda, KMS Sign, DynamoDB writes), per memory value, rounded up to the cent.
 passes=1
 [ -z "$memory" ] || { IFS=',' read -ra mem_list <<<"$memory"; passes=${#mem_list[@]}; }
 total_verifications=$((planned * passes))
-cents=$(((total_verifications * 25 + 9999) / 10000)) # 0.000025 USD = 25 / 1,000,000 USD; cents = n*25/10000
+cents=$(((total_verifications * 50 + 9999) / 10000)) # 0.00005 USD = 50 / 1,000,000 USD; cents = n*50/10000
 cost="$((cents / 100)).$(printf '%02d' $((cents % 100)))"
 
 output() {
@@ -97,7 +97,7 @@ Plan for stage $STAGE ($base_url):
   memory values: ${memory:-unchanged (no sweep)}
   fixed-rate verifications per pass: $planned, passes: $passes, total: $total_verifications
 $([ "$ramp" = 1 ] && echo "  ramp: up to the cap")
-Estimate: about $cost USD at 0.000025 USD per verification$([ "$ramp" = 1 ] && echo " (fixed rates only; the ramp adds more, bounded by -max-requests)").
+Estimate: about $cost USD at 0.00005 USD per verification$([ "$ramp" = 1 ] && echo " (fixed rates only; the ramp adds more, bounded by -max-requests)").
 TXT
 echo "Type \"loadtest $STAGE\" to run:"
 read -r answer || answer=""
