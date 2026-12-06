@@ -83,8 +83,9 @@ a mismatch, never as done.
 
 Console audit actions: `tenant-suspend` and `user-suspend` (detail `reason`), `tenant-unsuspend`,
 `user-unsuspend`, `tenant-quota` (detail `from` and `to`), `user-resend-verification` and
-`user-factor-reset`. The last suspension's reason, admin and time are read back from this audit
-(this month and the one before) for the page.
+`user-factor-reset`. The last suspension's reason, admin and time are read back for the page from
+one `LASTSUSPEND#<target>` item that each suspension writes. It has no ttl. A suspension made before
+that item existed shows no reason until the next suspend.
 
 ## Audit
 

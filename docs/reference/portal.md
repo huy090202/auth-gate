@@ -77,7 +77,9 @@ admin key; `make check` fails if either import appears. It shares `internal/plat
   full session whose email is the invited one.
 - A deleting organisation answers `404 not_found` on every `/api/t/{tenantId}/…` route except its own
   `DELETE`, and is left out of `GET /tenants`. A failed deletion answers `502 authgate_unavailable` and
-  resumes on the next `DELETE` or the next workspace list of any remaining member. A deleting
+  resumes on the next `DELETE` or the next workspace list of any remaining member. Deletion skips
+  audit entries that are already handled and expires the rest 16 at a time; the workspace list
+  resumes it within a 2 s budget. A deleting
   personal workspace keeps `409 tenant_deleting`.
 - Account deletion (`DELETE /me`) removes the person from each organisation with another owner,
   deletes each organisation where they are the only member, and answers `409 sole_owner` with
