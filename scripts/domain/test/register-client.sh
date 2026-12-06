@@ -99,6 +99,7 @@ for app in console portal; do
     && grep -q -e '--overwrite' <<<"$(grep 'ssm put-parameter' "$CALLS")" \
     && [ "$(jq -r .rpId "$BODY_COPY")" = "$host.authgatehq.com" ] \
     && [ "$(jq -r '.origins[0]' "$BODY_COPY")" = "https://$host.authgatehq.com" ] \
+    && [ "$(jq -c .rateLimit "$BODY_COPY")" = '{"burst":1000,"perSecond":500}' ] \
     && grep -q "disable the old client old-client-id in the Console" "$tmp/out" \
     && grep -q "AUTHGATE_CLIENT_ID=new-client-id" "$tmp/out"; then
     ok "$app: --replace with the exact answer: one POST (right rpId, origin), one overwrite, old id printed"
