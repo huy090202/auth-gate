@@ -217,13 +217,12 @@ func TestUseRecoveryCodeRace(t *testing.T) {
 	}
 }
 
-// Why: two racing regenerations must not leave 20 live codes. The race is real, so the test
-// repeats rounds and requires that conflicts do occur and that every round ends with 10 codes.
+// Why: two racing regenerations must not leave 20 live codes or a mixed set. Whether a conflict
+// happens is timing; the invariants (10 codes, all from one submitted set) are not.
 func TestReplaceRecoveryCodesRace(t *testing.T) {
 	c, table := dynamotest.NewTable(t)
 	s := factor.NewDynamoStore(c, table)
 	ctx := context.Background()
-	conflicts := 0
 	for round := range 15 {
 		subject := fmt.Sprintf("u%d", round)
 		if round%2 == 1 { // odd rounds race on an existing set, even rounds on the very first replace
@@ -250,7 +249,6 @@ func TestReplaceRecoveryCodesRace(t *testing.T) {
 			case err == nil:
 				ok++
 			case errors.Is(err, factor.ErrConflict):
-				conflicts++
 			default:
 				t.Fatalf("round %d: unexpected error %v", round, err)
 			}
@@ -261,9 +259,18 @@ func TestReplaceRecoveryCodesRace(t *testing.T) {
 		if st, err := s.RecoveryState(ctx, "c1", subject); err != nil || st.Left != 10 {
 			t.Fatalf("round %d: state = %+v err=%v, want Left 10", round, st, err)
 		}
-	}
-	if conflicts == 0 {
-		t.Fatal("no round ever conflicted; the race is not being exercised")
+		inA, inB := 0, 0
+		for i, h := range hashes("a", 10) {
+			if factor.HasRecoveryCode(t, s, "c1", subject, h) {
+				inA++
+			}
+			if factor.HasRecoveryCode(t, s, "c1", subject, hashes("b", 10)[i]) {
+				inB++
+			}
+		}
+		if (inA != 10 || inB != 0) && (inA != 0 || inB != 10) {
+			t.Fatalf("round %d: mixed set, %d of A and %d of B live", round, inA, inB)
+		}
 	}
 }
 
@@ -380,5 +387,36 @@ func TestPurgeRemovesRecoveryCodes(t *testing.T) {
 	}
 	if st, err := s.RecoveryState(ctx, "c1", "u1"); err != nil || st != (factor.RecoveryState{}) {
 		t.Fatalf("state = %+v err=%v, want zero", st, err)
+	}
+}
+
+// Why: two racing regenerations must never leave 20 live codes or a mixed set. The hook makes
+// the loser deterministic: B commits between A's reads and A's transaction.
+func TestReplaceRecoveryCodesConflict(t *testing.T) {
+	c, table := dynamotest.NewTable(t)
+	s := factor.NewDynamoStore(c, table)
+	ctx := context.Background()
+	setA, setB := hashes("a", 10), hashes("b", 10)
+	factor.SetBeforeReplaceTx(s, func() {
+		factor.SetBeforeReplaceTx(s, nil)
+		if err := s.ReplaceRecoveryCodes(ctx, "c1", "u1", setB); err != nil {
+			t.Errorf("inner replace: %v", err)
+		}
+	})
+	if err := s.ReplaceRecoveryCodes(ctx, "c1", "u1", setA); !errors.Is(err, factor.ErrConflict) {
+		t.Fatalf("outer replace err = %v, want ErrConflict", err)
+	}
+	if st, err := s.RecoveryState(ctx, "c1", "u1"); err != nil || st.Left != 10 {
+		t.Fatalf("state = %+v err=%v, want Left 10", st, err)
+	}
+	for _, h := range setA {
+		if ok, err := s.UseRecoveryCode(ctx, "c1", "u1", h); err != nil || ok {
+			t.Fatalf("A hash %s = %v err=%v, want false", h, ok, err)
+		}
+	}
+	for _, h := range setB {
+		if ok, err := s.UseRecoveryCode(ctx, "c1", "u1", h); err != nil || !ok {
+			t.Fatalf("B hash %s = %v err=%v, want true", h, ok, err)
+		}
 	}
 }

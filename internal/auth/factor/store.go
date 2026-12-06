@@ -20,6 +20,9 @@ const batchSize = 25
 type dynamoStore struct {
 	c     *dynamodb.Client
 	table string
+	// beforeReplaceTx is a test seam: nil in production, set only from export_test.go. It runs
+	// after the reads of ReplaceRecoveryCodes and before its transaction.
+	beforeReplaceTx func()
 }
 
 // NewDynamoStore returns a Store backed by the single table.
@@ -288,6 +291,9 @@ func (s *dynamoStore) ReplaceRecoveryCodes(ctx context.Context, clientID, subjec
 		return fmt.Errorf("replace recovery codes: list: %w", err)
 	}
 
+	if s.beforeReplaceTx != nil {
+		s.beforeReplaceTx()
+	}
 	items := make([]types.TransactWriteItem, 0, len(old)+len(hashes)+1)
 	puts := make(map[string]bool, len(hashes))
 	for _, h := range hashes {
