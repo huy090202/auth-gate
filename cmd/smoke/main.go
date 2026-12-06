@@ -9,16 +9,12 @@
 package main
 
 import (
-	"bytes"
-	"crypto/rand"
-	"encoding/hex"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -27,6 +23,7 @@ import (
 	"github.com/descope/virtualwebauthn"
 
 	"github.com/huy090202/auth-gate/internal/auth/token"
+	"github.com/huy090202/auth-gate/internal/testapi"
 )
 
 const (
@@ -50,13 +47,14 @@ func main() {
 }
 
 func run(base, adminKey string) (err error) {
-	api, err := newAPI(base)
+	ctx := context.Background()
+	api, err := testapi.New(base, 15*time.Second)
 	if err != nil {
 		return err
 	}
 
 	var created struct{ ClientID, AccessKey string }
-	if err := api.call("POST", "/api/clients", adminKey, map[string]any{
+	if err := api.Call(ctx, "POST", "/api/clients", adminKey, map[string]any{
 		"name": "smoke", "rpId": rpID, "origins": []string{origin},
 	}, http.StatusCreated, &created); err != nil {
 		return fmt.Errorf("create client: %w", err)
@@ -67,14 +65,14 @@ func run(base, adminKey string) (err error) {
 	key := created.AccessKey
 	fmt.Println("ok client created", created.ClientID)
 
-	subject := "smoke-" + randHex(6)
+	subject := "smoke-" + testapi.RandHex(6)
 
 	// The subject is purged, then the client is deleted, on every exit path, so a failed run leaves nothing
 	// behind. A run that got this far otherwise must also see the delete answer 204
 	// and the deleted client's key stop working.
 	defer func() {
 		// Purge first: the delete removes the client, and the purge needs it to exist.
-		perr := api.call("DELETE", "/api/clients/"+created.ClientID+"/subjects/"+subject, adminKey, nil, http.StatusNoContent, nil)
+		perr := api.Call(ctx, "DELETE", "/api/clients/"+created.ClientID+"/subjects/"+subject, adminKey, nil, http.StatusNoContent, nil)
 		if perr != nil {
 			fmt.Fprintln(os.Stderr, "cleanup: purge subject:", perr)
 			if err == nil {
@@ -83,7 +81,7 @@ func run(base, adminKey string) (err error) {
 		} else {
 			fmt.Println("ok subject purged")
 		}
-		derr := api.call("DELETE", "/api/clients/"+created.ClientID, adminKey, nil, http.StatusNoContent, nil)
+		derr := api.Call(ctx, "DELETE", "/api/clients/"+created.ClientID, adminKey, nil, http.StatusNoContent, nil)
 		if derr != nil {
 			fmt.Fprintln(os.Stderr, "cleanup: delete client", created.ClientID+":", derr)
 			if err == nil {
@@ -95,7 +93,7 @@ func run(base, adminKey string) (err error) {
 		if err != nil {
 			return
 		}
-		if kerr := api.call("GET", "/api/factors/smoke-after-delete", key, nil, http.StatusUnauthorized, nil); kerr != nil {
+		if kerr := api.Call(ctx, "GET", "/api/factors/smoke-after-delete", key, nil, http.StatusUnauthorized, nil); kerr != nil {
 			err = fmt.Errorf("client call after delete: %w", kerr)
 			return
 		}
@@ -110,7 +108,7 @@ func run(base, adminKey string) (err error) {
 		RegistrationID string          `json:"registrationId"`
 		PublicKey      json.RawMessage `json:"publicKey"`
 	}
-	if err := api.call("POST", "/api/webauthn/registrations", key, map[string]any{
+	if err := api.Call(ctx, "POST", "/api/webauthn/registrations", key, map[string]any{
 		"subjectId": subject, "displayName": "Smoke",
 	}, http.StatusCreated, &reg); err != nil {
 		return fmt.Errorf("begin registration: %w", err)
@@ -126,7 +124,7 @@ func run(base, adminKey string) (err error) {
 
 	attestation := virtualwebauthn.CreateAttestationResponse(rp, auth, cred, *ao)
 	var finished struct{ CredentialID string }
-	if err := api.call("POST", "/api/webauthn/registrations/"+reg.RegistrationID, key, map[string]any{
+	if err := api.Call(ctx, "POST", "/api/webauthn/registrations/"+reg.RegistrationID, key, map[string]any{
 		"credential": json.RawMessage(attestation),
 	}, http.StatusCreated, &finished); err != nil {
 		return fmt.Errorf("finish registration: %w", err)
@@ -138,7 +136,7 @@ func run(base, adminKey string) (err error) {
 		ChallengeID string          `json:"challengeId"`
 		PublicKey   json.RawMessage `json:"publicKey"`
 	}
-	if err := api.call("POST", "/api/challenges", key, map[string]any{
+	if err := api.Call(ctx, "POST", "/api/challenges", key, map[string]any{
 		"subjectId": subject, "purpose": purpose, "factor": "webauthn",
 	}, http.StatusCreated, &ch); err != nil {
 		return fmt.Errorf("begin challenge: %w", err)
@@ -153,7 +151,7 @@ func run(base, adminKey string) (err error) {
 	cred.Counter++
 	assertion := virtualwebauthn.CreateAssertionResponse(rp, auth, cred, *asO)
 	var verified struct{ Token, Factor string }
-	if err := api.call("POST", "/api/challenges/"+ch.ChallengeID+"/verify", key, map[string]any{
+	if err := api.Call(ctx, "POST", "/api/challenges/"+ch.ChallengeID+"/verify", key, map[string]any{
 		"credential": json.RawMessage(assertion),
 	}, http.StatusOK, &verified); err != nil {
 		return fmt.Errorf("verify: %w", err)
@@ -164,7 +162,7 @@ func run(base, adminKey string) (err error) {
 	fmt.Println("ok assertion verified")
 
 	var jwks map[string]any
-	if err := api.call("GET", "/.well-known/jwks.json", "", nil, http.StatusOK, &jwks); err != nil {
+	if err := api.Call(ctx, "GET", "/.well-known/jwks.json", "", nil, http.StatusOK, &jwks); err != nil {
 		return fmt.Errorf("jwks: %w", err)
 	}
 	fmt.Println("ok jwks fetched")
@@ -195,7 +193,7 @@ func run(base, adminKey string) (err error) {
 		Codes             []string `json:"codes"`
 		RecoveryCodesLeft int      `json:"recoveryCodesLeft"`
 	}
-	if err := api.call("POST", "/api/factors/recovery-codes", key, map[string]any{
+	if err := api.Call(ctx, "POST", "/api/factors/recovery-codes", key, map[string]any{
 		"subjectId": subject,
 	}, http.StatusCreated, &gen); err != nil {
 		return fmt.Errorf("generate recovery codes: %w", err)
@@ -209,7 +207,7 @@ func run(base, adminKey string) (err error) {
 		var c struct {
 			ChallengeID string `json:"challengeId"`
 		}
-		err := api.call("POST", "/api/challenges", key, map[string]any{
+		err := api.Call(ctx, "POST", "/api/challenges", key, map[string]any{
 			"subjectId": subject, "purpose": purpose, "factor": "recovery_code",
 		}, http.StatusCreated, &c)
 		return c.ChallengeID, err
@@ -223,7 +221,7 @@ func run(base, adminKey string) (err error) {
 		Factor            string `json:"factor"`
 		RecoveryCodesLeft int    `json:"recoveryCodesLeft"`
 	}
-	if err := api.call("POST", "/api/challenges/"+rcID+"/verify", key, map[string]any{
+	if err := api.Call(ctx, "POST", "/api/challenges/"+rcID+"/verify", key, map[string]any{
 		"recoveryCode": gen.Codes[0],
 	}, http.StatusOK, &rcVerified); err != nil {
 		return fmt.Errorf("verify recovery code: %w", err)
@@ -247,7 +245,7 @@ func run(base, adminKey string) (err error) {
 	var refused struct {
 		Error string `json:"error"`
 	}
-	if err := api.call("POST", "/api/challenges/"+rcID+"/verify", key, map[string]any{
+	if err := api.Call(ctx, "POST", "/api/challenges/"+rcID+"/verify", key, map[string]any{
 		"recoveryCode": gen.Codes[0],
 	}, http.StatusBadRequest, &refused); err != nil {
 		return fmt.Errorf("spent recovery code: %w", err)
@@ -260,10 +258,10 @@ func run(base, adminKey string) (err error) {
 	// Disabling a client cuts its key off at once but does not unsign what it was
 	// already issued: the token still verifies against the JWKS. Enabling restores
 	// the same key.
-	if err := api.call("POST", "/api/clients/"+created.ClientID+"/disable", adminKey, nil, http.StatusOK, nil); err != nil {
+	if err := api.Call(ctx, "POST", "/api/clients/"+created.ClientID+"/disable", adminKey, nil, http.StatusOK, nil); err != nil {
 		return fmt.Errorf("disable: %w", err)
 	}
-	if err := api.call("GET", "/api/factors/"+subject, key, nil, http.StatusUnauthorized, nil); err != nil {
+	if err := api.Call(ctx, "GET", "/api/factors/"+subject, key, nil, http.StatusUnauthorized, nil); err != nil {
 		return fmt.Errorf("client call while disabled: %w", err)
 	}
 	fmt.Println("ok disabled client refused")
@@ -271,88 +269,12 @@ func run(base, adminKey string) (err error) {
 		return fmt.Errorf("token while client disabled: %w", err)
 	}
 	fmt.Println("ok token still verifies")
-	if err := api.call("POST", "/api/clients/"+created.ClientID+"/enable", adminKey, nil, http.StatusOK, nil); err != nil {
+	if err := api.Call(ctx, "POST", "/api/clients/"+created.ClientID+"/enable", adminKey, nil, http.StatusOK, nil); err != nil {
 		return fmt.Errorf("enable: %w", err)
 	}
-	if err := api.call("GET", "/api/factors/"+subject, key, nil, http.StatusOK, nil); err != nil {
+	if err := api.Call(ctx, "GET", "/api/factors/"+subject, key, nil, http.StatusOK, nil); err != nil {
 		return fmt.Errorf("client call after enable: %w", err)
 	}
 	fmt.Println("ok enabled client accepted")
 	return nil
-}
-
-// api calls auth-gate at base. Against a localhost base (make dev), it adds
-// the role prefix CloudFront would otherwise route by, like the Bruno
-// collection's pre-request script.
-type api struct {
-	base  string
-	local bool
-	http  *http.Client
-}
-
-func newAPI(base string) (*api, error) {
-	u, err := url.Parse(base)
-	if err != nil || u.Host == "" {
-		return nil, fmt.Errorf("bad -base-url %q", base)
-	}
-	h := u.Hostname()
-	return &api{base: base, local: h == "localhost" || h == "127.0.0.1", http: &http.Client{Timeout: 15 * time.Second}}, nil
-}
-
-func (a *api) url(path string) string {
-	if !a.local {
-		return a.base + path
-	}
-	switch {
-	case strings.HasPrefix(path, "/api/clients"), strings.HasPrefix(path, "/api/portal"), strings.HasPrefix(path, "/api/owners"):
-		return a.base + "/admin" + path
-	case strings.HasPrefix(path, "/.well-known/"):
-		return a.base + "/jwks" + path
-	default:
-		return a.base + "/verify" + path
-	}
-}
-
-func (a *api) call(method, path, key string, body any, want int, out any) error {
-	var rd io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return err
-		}
-		rd = bytes.NewReader(b)
-	}
-	req, err := http.NewRequest(method, a.url(path), rd)
-	if err != nil {
-		return err
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if key != "" {
-		req.Header.Set("x-internal-access-key", key)
-	}
-	resp, err := a.http.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode != want {
-		// The error body never carries key material; print it for diagnosis.
-		return fmt.Errorf("%s %s: status %d, want %d: %s", method, path, resp.StatusCode, want, bytes.TrimSpace(raw))
-	}
-	if out == nil {
-		return nil
-	}
-	return json.Unmarshal(raw, out)
-}
-
-func randHex(n int) string {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
 }
