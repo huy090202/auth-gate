@@ -23,6 +23,14 @@ type RecoveryState struct {
 	LockedUntil *time.Time
 }
 
+// SubjectFactors is everything a subject has enrolled, read from its partition in one query.
+type SubjectFactors struct {
+	HasPIN bool
+	// Credentials is never nil.
+	Credentials []Credential
+	Recovery    RecoveryState
+}
+
 // PIN is a subject's stored PIN with its lockout state.
 type PIN struct {
 	Record      pin.Record
@@ -77,7 +85,10 @@ type Store interface {
 	UseRecoveryCode(ctx context.Context, clientID, subjectID, hash string) (bool, error)
 	// CountRecoveryCodes counts RC# items only (Select COUNT); it does not read RCMETA.
 	CountRecoveryCodes(ctx context.Context, clientID, subjectID string) (int, error)
-	// RecoveryState counts RC# items (Select COUNT, begins_with) and reads RCMETA.
+	// Subject reads the whole partition with one paged Query: PIN presence, passkeys, and the
+	// recovery state. An unknown subject is the zero value with empty Credentials.
+	Subject(ctx context.Context, clientID, subjectID string) (SubjectFactors, error)
+	// RecoveryState counts RC# items and reads RCMETA from one Query (begins_with "RC").
 	RecoveryState(ctx context.Context, clientID, subjectID string) (RecoveryState, error)
 	// RecordRecoveryFailure mirrors RecordPINFailure on RCMETA: post-increment count; reaching
 	// maxAttempts sets lockedUntil = now+lockout and resets the count to 0.

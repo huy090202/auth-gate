@@ -107,28 +107,16 @@ func (s *Service) ListFactors(ctx context.Context, c client.Client, subjectID st
 	if err := validateIDs(subjectID); err != nil {
 		return FactorsView{}, err
 	}
-	view := FactorsView{WebAuthn: []CredentialView{}}
-	_, err := s.Factors.GetPIN(ctx, c.ID, subjectID)
-	switch {
-	case err == nil:
-		view.PIN = true
-	case !errors.Is(err, factor.ErrNotFound):
-		return FactorsView{}, err
-	}
-	creds, err := s.Factors.ListCredentials(ctx, c.ID, subjectID)
+	sub, err := s.Factors.Subject(ctx, c.ID, subjectID)
 	if err != nil {
 		return FactorsView{}, err
 	}
-	for _, cr := range creds {
+	view := FactorsView{PIN: sub.HasPIN, WebAuthn: []CredentialView{}, RecoveryCodesLeft: sub.Recovery.Left}
+	for _, cr := range sub.Credentials {
 		view.WebAuthn = append(view.WebAuthn, CredentialView{
 			CredentialID: cr.ID, CreatedAt: cr.CreatedAt, LastUsedAt: cr.LastUsedAt,
 		})
 	}
-	left, err := s.Factors.CountRecoveryCodes(ctx, c.ID, subjectID)
-	if err != nil {
-		return FactorsView{}, err
-	}
-	view.RecoveryCodesLeft = left
 	return view, nil
 }
 
@@ -342,13 +330,7 @@ func (s *Service) VerifyRecoveryCode(ctx context.Context, c client.Client, chall
 	if err := s.Factors.ResetRecoveryFailures(ctx, c.ID, ch.SubjectID); err != nil {
 		slog.Error("reset recovery failures", "client", c.ID, "err", err)
 	}
-	// Best value if the re-read fails: the count read before use, minus the code just spent.
 	left := st.Left - 1
-	if after, err := s.Factors.RecoveryState(ctx, c.ID, ch.SubjectID); err != nil {
-		slog.Error("recovery state after use", "client", c.ID, "err", err)
-	} else {
-		left = after.Left
-	}
 	tok, err := s.issue(ctx, c, ch, now)
 	if err != nil {
 		return Token{}, 0, err

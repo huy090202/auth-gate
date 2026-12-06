@@ -26,7 +26,16 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	db, table := dynamotest.NewTable(t)
+	f, _ := newCountingFixture(t)
+	return f
+}
+
+// newCountingFixture is newFixture with a counter on every DynamoDB call. The counter also
+// sees the setup calls, so tests Reset it before the call they measure.
+func newCountingFixture(t *testing.T) (*fixture, *dynamotest.Counter) {
+	t.Helper()
+	base, table := dynamotest.NewTable(t)
+	db, counter := dynamotest.Counting(t, base)
 	now := time.Now().UTC().Truncate(time.Second)
 	clients := &client.Service{Store: client.NewDynamoStore(db, table), Now: func() time.Time { return now }}
 	c, _, err := clients.Create(context.Background(), client.CreateInput{
@@ -48,7 +57,7 @@ func newFixture(t *testing.T) *fixture {
 		Issuer:     "https://auth.example",
 		Now:        func() time.Time { return f.now },
 	}
-	return f
+	return f, counter
 }
 
 func TestPINVerifyIssuesTokenOnce(t *testing.T) {
@@ -395,5 +404,45 @@ func TestRecoveryCodesBoundToClientAndSubject(t *testing.T) {
 	}
 	if _, _, err := f.svc.VerifyRecoveryCode(ctx, other, oc.ID, code); !errors.As(err, &vf) {
 		t.Fatalf("client A's code under client B: err = %v, want VerificationFailed", err)
+	}
+}
+
+// Why: ListFactors is called on every sign-in screen; one Query per subject, not one call per factor.
+func TestListFactorsOneCall(t *testing.T) {
+	f, counter := newCountingFixture(t)
+	ctx := context.Background()
+	if err := f.svc.EnrollPIN(ctx, f.client, "u1", "493817"); err != nil {
+		t.Fatal(err)
+	}
+	f.newRecovery(t)
+	counter.Reset()
+	view, err := f.svc.ListFactors(ctx, f.client, "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.PIN || view.RecoveryCodesLeft != 10 || len(view.WebAuthn) != 0 {
+		t.Fatalf("view = %+v", view)
+	}
+	if n := counter.Total(); n != 1 {
+		t.Fatalf("calls = %d, want 1", n)
+	}
+}
+
+// Why: the state is read once before use; a second read after use only repeated the answer
+// (left-1) at the cost of a Query on every verify.
+func TestVerifyRecoveryCodeReadsStateOnce(t *testing.T) {
+	f, counter := newCountingFixture(t)
+	code := f.newRecovery(t)[0]
+	ch := f.recoveryChallenge(t, "login")
+	counter.Reset()
+	_, left, err := f.svc.VerifyRecoveryCode(context.Background(), f.client, ch.ID, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left != 9 {
+		t.Fatalf("left = %d, want 9", left)
+	}
+	if n := counter.Count("Query"); n != 1 {
+		t.Fatalf("Query calls = %d, want 1", n)
 	}
 }

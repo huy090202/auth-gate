@@ -420,3 +420,80 @@ func TestReplaceRecoveryCodesConflict(t *testing.T) {
 		}
 	}
 }
+
+// Why: ListFactors sits on a hot path; the partition must be read with one Query, and the sort key
+// split must not mistake RCMETA for a code or a used code for a left one.
+func TestSubjectReadsWholePartitionInOneQuery(t *testing.T) {
+	base, table := dynamotest.NewTable(t)
+	ctx := context.Background()
+	setup := factor.NewDynamoStore(base, table)
+	rec := pin.Record{Hash: []byte("h"), Salt: []byte("s"), Params: pin.Params{Memory: 64, Time: 1, Threads: 1}}
+	if err := setup.PutPIN(ctx, "c1", "u1", factor.PIN{Record: rec, UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"cred-a", "cred-b"} {
+		if err := setup.PutCredential(ctx, "c1", "u1", factor.Credential{ID: id, PublicKey: []byte("k"), CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := setup.ReplaceRecoveryCodes(ctx, "c1", "u1", hashes("a", 10)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := setup.UseRecoveryCode(ctx, "c1", "u1", "a03"); err != nil || !ok {
+		t.Fatalf("use = %v err=%v", ok, err)
+	}
+	if _, _, err := setup.RecordRecoveryFailure(ctx, "c1", "u1", 5, time.Hour, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	counting, counter := dynamotest.Counting(t, base)
+	got, err := factor.NewDynamoStore(counting, table).Subject(ctx, "c1", "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.HasPIN || len(got.Credentials) != 2 || got.Recovery.Left != 9 || got.Recovery.FailedCount != 1 {
+		t.Fatalf("subject = %+v", got)
+	}
+	if n := counter.Total(); n != 1 {
+		t.Fatalf("calls = %d, want 1", n)
+	}
+}
+
+// Why: an unknown subject is the normal first call; Credentials must not be nil so callers
+// can range and encode it as [].
+func TestSubjectEmpty(t *testing.T) {
+	c, table := dynamotest.NewTable(t)
+	got, err := factor.NewDynamoStore(c, table).Subject(context.Background(), "c1", "nobody")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.HasPIN || got.Credentials == nil || len(got.Credentials) != 0 || got.Recovery.Left != 0 {
+		t.Fatalf("subject = %+v", got)
+	}
+}
+
+// Why: the recovery path reads state on every verify; counting and the lock must come from one
+// Query, not a count plus a GetItem.
+func TestRecoveryStateOneQuery(t *testing.T) {
+	base, table := dynamotest.NewTable(t)
+	ctx := context.Background()
+	setup := factor.NewDynamoStore(base, table)
+	if err := setup.ReplaceRecoveryCodes(ctx, "c1", "u1", hashes("a", 10)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if _, locked, err := setup.RecordRecoveryFailure(ctx, "c1", "u1", 1, time.Hour, now); err != nil || locked == nil {
+		t.Fatalf("lock: %v %v", locked, err)
+	}
+	counting, counter := dynamotest.Counting(t, base)
+	st, err := factor.NewDynamoStore(counting, table).RecoveryState(ctx, "c1", "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Left != 10 || st.LockedUntil == nil || !st.LockedUntil.Equal(now.Add(time.Hour)) {
+		t.Fatalf("state = %+v", st)
+	}
+	if counter.Count("Query") != 1 || counter.Count("GetItem") != 0 {
+		t.Fatalf("Query=%d GetItem=%d, want 1 and 0", counter.Count("Query"), counter.Count("GetItem"))
+	}
+}
