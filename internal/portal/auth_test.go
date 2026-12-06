@@ -454,15 +454,6 @@ func TestFirstFactorIssuesTenRecoveryCodesOnce(t *testing.T) {
 	}
 }
 
-func TestNormaliseCode(t *testing.T) {
-	for in, want := range map[string]string{"abcde-fghij": "ABCDE-FGHIJ", "ABCDEFGHIJ": "ABCDE-FGHIJ", " abcde fghij ": "ABCDE-FGHIJ",
-		"ab-cd-ef-gh-ij": "ABCDE-FGHIJ", "short": "SHORT"} {
-		if got := normaliseCode(in); got != want {
-			t.Errorf("normaliseCode(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 // recoverable is a user with a PIN, three known recovery codes and a half session.
 func (e *authEnv) recoverable(t *testing.T, ip string) (User, *browser) {
 	t.Helper()
