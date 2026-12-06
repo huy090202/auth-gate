@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/huy090202/auth-gate/internal/platform/dynamo"
 )
@@ -458,29 +460,47 @@ func (st *Store) FinishDeletion(ctx context.Context, t Tenant, now time.Time) er
 	if err := st.expireBy(ctx, tenantKey(t.ID), until); err != nil {
 		return err
 	}
-	// One UpdateItem per audit entry: the cost grows with the organisation's
-	// log, which its own 180-day ttl and the action rate limits keep bounded.
+	// An entry whose ttl is already at or before until is skipped without a
+	// write, so a rerun costs the Query alone. The rest are written 16 at a
+	// time, which keeps a log of thousands of entries inside a Lambda's timeout.
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(16)
 	var start item
-	for {
-		out, err := st.DB.Query(ctx, &dynamodb.QueryInput{
-			TableName: aws.String(st.Table), ConsistentRead: aws.Bool(true), ProjectionExpression: aws.String("pk, sk"),
+	var pageErr error
+	for pageErr == nil {
+		if pageErr = gctx.Err(); pageErr != nil {
+			break // a write failed or the caller gave up: stop paging
+		}
+		out, err := st.DB.Query(gctx, &dynamodb.QueryInput{
+			TableName: aws.String(st.Table), ConsistentRead: aws.Bool(true), ProjectionExpression: aws.String("pk, sk, #ttl"),
 			KeyConditionExpression:    aws.String("pk = :p AND begins_with(sk, :a)"),
+			ExpressionAttributeNames:  map[string]string{"#ttl": "ttl"},
 			ExpressionAttributeValues: item{":p": s("TENANT#" + t.ID), ":a": s("AUDIT#")},
 			ExclusiveStartKey:         start,
 		})
 		if err != nil {
-			return fmt.Errorf("finish deletion: audit: %w", err)
+			pageErr = fmt.Errorf("finish deletion: audit: %w", err)
+			break
 		}
 		for _, it := range out.Items {
-			if err := st.expireBy(ctx, it, until); err != nil {
-				return err
+			if v, ok := it["ttl"].(*types.AttributeValueMemberN); ok {
+				if cur, err := strconv.ParseInt(v.Value, 10, 64); err == nil && cur <= until {
+					continue
+				}
 			}
+			key := item{"pk": it["pk"], "sk": it["sk"]}
+			g.Go(func() error { return st.expireBy(gctx, key, until) })
 		}
 		if len(out.LastEvaluatedKey) == 0 {
-			return nil
+			break
 		}
 		start = out.LastEvaluatedKey
 	}
+	// A write's error is the first one: it is what stopped the paging.
+	if err := g.Wait(); err != nil {
+		return err
+	}
+	return pageErr
 }
 
 // releaseCreator gives the creator back the organisation they created, once.

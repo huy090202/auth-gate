@@ -44,13 +44,20 @@ type App struct {
 	newToken func() (token, hash string, err error)
 	// verifyPassword is password.Verify; a field so a test can count the calls.
 	verifyPassword func(password, stored string) bool
+	// resumeBudget is how long a workspace list spends finishing a pending
+	// organisation deletion; a test shortens it.
+	resumeBudget time.Duration
 }
+
+// resumeDeletionBudget is the time a workspace list gives a pending deletion
+// before it moves on; the next visit continues.
+const resumeDeletionBudget = 2 * time.Second
 
 // New returns the Portal's HTTP handler.
 func New(d Deps) http.Handler { return newApp(d).handler() }
 
 func newApp(d Deps) *App {
-	return &App{Deps: d, Store: &Store{DB: d.DB, Table: d.Config.Table, Now: d.Now}, newToken: websession.NewToken, verifyPassword: password.Verify}
+	return &App{Deps: d, Store: &Store{DB: d.DB, Table: d.Config.Table, Now: d.Now}, newToken: websession.NewToken, verifyPassword: password.Verify, resumeBudget: resumeDeletionBudget}
 }
 
 // handler is the mux every route of the Portal registers on. Later tasks add

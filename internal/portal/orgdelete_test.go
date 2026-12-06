@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -12,7 +13,9 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
+	"github.com/huy090202/auth-gate/internal/platform/dynamo/dynamotest"
 	"github.com/huy090202/auth-gate/internal/platform/id"
 )
 
@@ -444,4 +447,108 @@ func TestCreateRereadFailureDeletesItsClient(t *testing.T) {
 	if got := clientDeletes(rt, tid); len(got) != 1 || !strings.HasSuffix(got[0], "/"+newID) {
 		t.Fatalf("deletes = %v, want one for %s", got, newID)
 	}
+}
+
+// seedAudit writes count AUDIT# items with the usual 180-day ttl to the tenant, 25 to a BatchWriteItem.
+func seedAudit(t *testing.T, st *Store, tid string, count int, at time.Time) {
+	t.Helper()
+	for lo := 0; lo < count; lo += 25 {
+		var reqs []types.WriteRequest
+		for i := lo; i < min(lo+25, count); i++ {
+			reqs = append(reqs, types.WriteRequest{PutRequest: &types.PutRequest{Item: item{
+				"pk": s("TENANT#" + tid), "sk": s(fmt.Sprintf("AUDIT#%s#%06d", ts(at), i)),
+				"action": s("client-create"), "ttl": n(at.Add(auditTTL).Unix()),
+			}}})
+		}
+		out, err := st.DB.BatchWriteItem(context.Background(), &dynamodb.BatchWriteItemInput{
+			RequestItems: map[string][]types.WriteRequest{st.Table: reqs},
+		})
+		if err != nil || len(out.UnprocessedItems) != 0 {
+			t.Fatalf("seed audit at %d: %v (unprocessed %d)", lo, err, len(out.UnprocessedItems))
+		}
+	}
+}
+
+// Why: deletion wrote one UpdateItem per audit entry in turn, which cannot finish in a Lambda past 2-3k entries;
+// it must write concurrently, and a rerun must write nothing for entries that are already handled.
+func TestFinishDeletion5000Entries(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	o := mkUser(t, st, "o@x.com")
+	tn := mkOrg(t, st, o)
+	now := time.Now().UTC()
+	seedAudit(t, st, tn.ID, 5000, now)
+
+	if err := st.FinishDeletion(ctx, tn, now); err != nil {
+		t.Fatal(err)
+	}
+	until := now.Add(orgDeletedTTL).Unix()
+	var entries int
+	var start item
+	for {
+		out, err := st.DB.Query(ctx, &dynamodb.QueryInput{
+			TableName: aws.String(st.Table), ConsistentRead: aws.Bool(true), ExclusiveStartKey: start,
+			KeyConditionExpression:    aws.String("pk = :p AND begins_with(sk, :a)"),
+			ExpressionAttributeValues: item{":p": s("TENANT#" + tn.ID), ":a": s("AUDIT#")},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range out.Items {
+			entries++
+			if ttl := getN64(it, "ttl"); ttl == 0 || ttl > until {
+				t.Fatalf("entry %s has ttl %d, want <= %d", getS(it, "sk"), ttl, until)
+			}
+		}
+		if len(out.LastEvaluatedKey) == 0 {
+			break
+		}
+		start = out.LastEvaluatedKey
+	}
+	if entries != 5000 {
+		t.Fatalf("entries = %d", entries)
+	}
+
+	db, c := dynamotest.Counting(t, st.DB)
+	st.DB = db
+	if err := st.FinishDeletion(ctx, tn, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Count("UpdateItem"); got > 5 {
+		t.Fatalf("second run made %d UpdateItem calls, want at most 5", got)
+	}
+}
+
+// Why: a workspace list resumes a pending deletion inline; a big log must cost it at most the budget, and the
+// deletion must still finish on a later run with no deadline.
+func TestResumeWithinBudgetThenFinish(t *testing.T) {
+	e := newAuthEnv(t)
+	rt := withPortalAPI(e)
+	o, ob := e.owner(t, "o@x.com", "203.0.113.1")
+	tid := e.orgWith(t, ob, o)
+	orgClients(t, rt, tid, nil, nil)
+	ctx := context.Background()
+	seedAudit(t, e.a.Store, tid, 5000, e.a.now())
+	tn, err := e.a.Store.MarkDeleting(ctx, tid, e.a.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e.a.resumeBudget = time.Millisecond
+	if listed(t, ob, tid) {
+		t.Fatal("a deleting organisation is listed")
+	}
+	if err := e.a.finishOrgDeletion(ctx, tn, o.ID); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := e.a.Store.ListMemberships(ctx, o.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range ms {
+		if m.TenantID == tid {
+			t.Fatal("membership still there after the resume")
+		}
+	}
+	e.wantFinished(t, tid)
 }

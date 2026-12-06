@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -53,7 +54,10 @@ func (a *App) listTenants(w http.ResponseWriter, r *http.Request) error {
 			continue // a membership whose tenant is gone is left over, not listed
 		}
 		if t.Kind == KindOrg && t.DeletingAt != nil {
-			if err := a.finishOrgDeletion(r.Context(), t, u.ID); err != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), a.resumeBudget)
+			err := a.finishOrgDeletion(ctx, t, u.ID)
+			cancel()
+			if err != nil {
 				slog.Warn("portal: organisation deletion not resumed", "tenant", t.ID, "err", err)
 			}
 			continue
