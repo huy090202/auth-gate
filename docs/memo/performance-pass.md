@@ -24,12 +24,16 @@ Faster must not mean weaker, so the pass changes none of these:
 - **No key-to-client cache.** A client key is still looked up by its hash on every request. A cache
   would keep a revoked or rotated key alive in warm instances. The bucket read now runs beside the
   client read instead.
-- **One challenge, at most one token.** Completing the challenge, resetting counters and signing run
-  at the same time after a correct factor, but a token is returned only when `Complete` succeeded.
-  A race loser gets no token.
+- **The signing key never leaves KMS.** Every token is still one KMS `Sign` call. A local key would
+  save that round trip but could leak with the function's memory or environment.
 
-The signing key also stays in KMS. A passkey's stored sign count never goes down, even when concurrent
-requests race to write it.
+The concurrent tail keeps two older guarantees as well. Completing the challenge, resetting counters
+and signing run at the same time after a correct factor, but a token is returned only when `Complete`
+succeeded, so one challenge still yields at most one token. A passkey's stored sign count never goes
+down, even when concurrent requests race to write it.
+
+An HMAC pepper in place of argon2, a key cache, and a local signing key are revisited only if the
+measured numbers still miss the target.
 
 ## Why x86 is only a benchmark
 

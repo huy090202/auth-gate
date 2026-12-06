@@ -31,8 +31,8 @@ ADMIN_PROFILE=default scripts/perf/loadtest.sh --memory 256,1024,1769 -- -ramp
 
 ## Results
 
-Filled from the owner's runs against stg. `pending` means not run yet. Each cell reads
-`p50 / p95 / p99` in milliseconds.
+Filled from the owner's runs against stg. `pending` means not run yet. Each latency cell reads
+`p50 / p95 / p99` in milliseconds; 429, 5xx and Dropped are counts.
 
 | Memory | Rate | Begin PIN | Begin passkey | Verify PIN | Verify passkey | 429 | 5xx | Dropped |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
