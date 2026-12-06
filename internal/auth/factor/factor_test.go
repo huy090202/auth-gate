@@ -497,3 +497,46 @@ func TestRecoveryStateOneQuery(t *testing.T) {
 		t.Fatalf("Query=%d GetItem=%d, want 1 and 0", counter.Count("Query"), counter.Count("GetItem"))
 	}
 }
+
+// Why: verifies run their bookkeeping alongside Complete, so a caller that lost the race on
+// the challenge can write after the winner. The stored sign count must never go down, or
+// clone detection weakens; a stale write is not an error. An authenticator without a counter
+// reports 0 and always writes.
+func TestUpdateCredentialUseMonotonic(t *testing.T) {
+	c, table := dynamotest.NewTable(t)
+	s := factor.NewDynamoStore(c, table)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	cred := factor.Credential{ID: "cred-a", PublicKey: []byte("pk"), SignCount: 5, CreatedAt: now}
+	if err := s.PutCredential(ctx, "c1", "u1", cred); err != nil {
+		t.Fatal(err)
+	}
+	stored := func(want uint32) {
+		t.Helper()
+		got, err := s.GetCredential(ctx, "c1", "u1", "cred-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.SignCount != want {
+			t.Fatalf("signCount = %d, want %d", got.SignCount, want)
+		}
+	}
+	if err := s.UpdateCredentialUse(ctx, "c1", "u1", "cred-a", 4, false, now); err != nil {
+		t.Fatalf("lower count: err = %v, want nil", err)
+	}
+	stored(5)
+	if err := s.UpdateCredentialUse(ctx, "c1", "u1", "cred-a", 7, false, now); err != nil {
+		t.Fatal(err)
+	}
+	stored(7)
+	if err := s.UpdateCredentialUse(ctx, "c1", "u1", "cred-a", 0, false, now); err != nil {
+		t.Fatalf("zero count: err = %v, want nil", err)
+	}
+	stored(0)
+	if err := s.UpdateCredentialUse(ctx, "c1", "u1", "cred-a", 0, false, now); err != nil {
+		t.Fatalf("zero count again: err = %v, want nil", err)
+	}
+	if err := s.UpdateCredentialUse(ctx, "c1", "u1", "missing", 3, false, now); !errors.Is(err, factor.ErrNotFound) {
+		t.Fatalf("missing credential: err = %v, want ErrNotFound", err)
+	}
+}

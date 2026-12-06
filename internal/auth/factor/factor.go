@@ -72,7 +72,10 @@ type Store interface {
 	// ListCredentials never returns a nil slice on success.
 	ListCredentials(ctx context.Context, clientID, subjectID string) ([]Credential, error)
 	GetCredential(ctx context.Context, clientID, subjectID, credentialID string) (Credential, error)
-	// UpdateCredentialUse records a login: the new sign count, backup state and time.
+	// UpdateCredentialUse records a login: the new sign count, backup state and time. The
+	// stored count never goes down: a write with a count not above it is a no-op (nil), unless
+	// the count is 0 (an authenticator without a counter), which always writes. It returns
+	// ErrNotFound when the credential is gone.
 	UpdateCredentialUse(ctx context.Context, clientID, subjectID, credentialID string, signCount uint32, backupState bool, now time.Time) error
 	DeleteCredential(ctx context.Context, clientID, subjectID, credentialID string) error
 	// ReplaceRecoveryCodes deletes every RC# item and puts one per hash, bumping RCMETA.version

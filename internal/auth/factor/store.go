@@ -225,15 +225,24 @@ func (s *dynamoStore) GetCredential(ctx context.Context, clientID, subjectID, cr
 
 func (s *dynamoStore) UpdateCredentialUse(ctx context.Context, clientID, subjectID, credentialID string, signCount uint32, backupState bool, now time.Time) error {
 	_, err := s.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName:                 aws.String(s.table),
-		Key:                       credKey(clientID, subjectID, credentialID),
-		UpdateExpression:          aws.String("SET signCount = :sc, backupState = :bs, lastUsedAt = :at"),
-		ConditionExpression:       aws.String("attribute_exists(pk)"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":sc": num(int64(signCount)), ":bs": &types.AttributeValueMemberBOOL{Value: backupState}, ":at": ts(now)},
+		TableName:        aws.String(s.table),
+		Key:              credKey(clientID, subjectID, credentialID),
+		UpdateExpression: aws.String("SET signCount = :sc, backupState = :bs, lastUsedAt = :at"),
+		// The count never goes down: a caller that lost a verify race may write after the
+		// winner. An authenticator without a counter reports 0 and always writes.
+		ConditionExpression: aws.String("attribute_exists(pk) AND (signCount < :sc OR :sc = :zero)"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":sc": num(int64(signCount)), ":zero": num(0),
+			":bs": &types.AttributeValueMemberBOOL{Value: backupState}, ":at": ts(now),
+		},
+		ReturnValuesOnConditionCheckFailure: types.ReturnValuesOnConditionCheckFailureAllOld,
 	})
 	if err != nil {
 		var cond *types.ConditionalCheckFailedException
 		if errors.As(err, &cond) {
+			if len(cond.Item) > 0 {
+				return nil // stale: a higher count is already stored
+			}
 			return ErrNotFound
 		}
 		return fmt.Errorf("update credential use: %w", err)
