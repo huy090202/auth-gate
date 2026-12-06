@@ -174,14 +174,19 @@ func (st *Store) ListMembers(ctx context.Context, tenantID string) ([]Member, er
 	if err != nil {
 		return nil, err
 	}
+	ids := make([]string, 0, len(ms))
+	for _, m := range ms {
+		ids = append(ids, m.UserID)
+	}
+	users, err := st.GetUsers(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	all := make([]Member, 0, len(ms))
 	for _, m := range ms {
-		u, err := st.GetUser(ctx, m.UserID)
-		if errors.Is(err, ErrUserNotFound) {
+		u, ok := users[m.UserID]
+		if !ok {
 			continue
-		}
-		if err != nil {
-			return nil, err
 		}
 		all = append(all, Member{UserID: m.UserID, DisplayName: u.DisplayName, Email: u.Email, Role: m.Role, JoinedAt: m.JoinedAt})
 	}

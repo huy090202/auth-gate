@@ -1,12 +1,16 @@
 package portal
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
+	"github.com/huy090202/auth-gate/internal/platform/authgate"
 	"github.com/huy090202/auth-gate/internal/platform/dynamo"
 	"github.com/huy090202/auth-gate/internal/platform/httpx"
 	"github.com/huy090202/auth-gate/internal/platform/ratelimit"
@@ -61,24 +65,50 @@ type operatorTenantView struct {
 	DeletingAt   string `json:"deletingAt,omitempty"`
 }
 
-func (a *App) operatorTenantView(r *http.Request, t Tenant) (operatorTenantView, error) {
+// operatorTenantViews builds the views of ts with one batch read of their creators.
+func (a *App) operatorTenantViews(r *http.Request, ts_ []Tenant) ([]operatorTenantView, error) {
+	seen := map[string]bool{}
+	var creators []string
+	for _, t := range ts_ {
+		if !seen[t.CreatedBy] {
+			seen[t.CreatedBy] = true
+			creators = append(creators, t.CreatedBy)
+		}
+	}
+	users, err := a.Store.GetUsers(r.Context(), creators)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]operatorTenantView, 0, len(ts_))
+	for _, t := range ts_ {
+		out = append(out, newOperatorTenantView(t, users))
+	}
+	return out, nil
+}
+
+// operatorTenantViewOf is the view of one tenant.
+func (a *App) operatorTenantViewOf(r *http.Request, t Tenant) (operatorTenantView, error) {
+	vs, err := a.operatorTenantViews(r, []Tenant{t})
+	if err != nil {
+		return operatorTenantView{}, err
+	}
+	return vs[0], nil
+}
+
+func newOperatorTenantView(t Tenant, creators map[string]User) operatorTenantView {
 	v := operatorTenantView{TenantID: t.ID, Name: t.Name, Kind: t.Kind, CreatedAt: ts(t.CreatedAt), MemberCount: t.Counts.Members}
 	if t.Kind != KindOrg {
 		v.MemberCount = 1 // a personal workspace has its owner only and keeps no counter
 	}
 	// A creator who is gone leaves the address empty rather than failing the list.
-	if u, err := a.Store.GetUser(r.Context(), t.CreatedBy); err == nil {
-		v.CreatorEmail = u.Email
-	} else if !errors.Is(err, ErrUserNotFound) {
-		return v, err
-	}
+	v.CreatorEmail = creators[t.CreatedBy].Email
 	if t.SuspendedAt != nil {
 		v.SuspendedAt = ts(*t.SuspendedAt)
 	}
 	if t.DeletingAt != nil {
 		v.DeletingAt = ts(*t.DeletingAt)
 	}
-	return v, nil
+	return v
 }
 
 func (a *App) operatorTenants(w http.ResponseWriter, r *http.Request) error {
@@ -89,13 +119,9 @@ func (a *App) operatorTenants(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	out := make([]operatorTenantView, 0, len(ts_))
-	for _, t := range ts_ {
-		v, err := a.operatorTenantView(r, t)
-		if err != nil {
-			return err
-		}
-		out = append(out, v)
+	out, err := a.operatorTenantViews(r, ts_)
+	if err != nil {
+		return err
 	}
 	res := map[string]any{"tenants": out}
 	if next != "" {
@@ -118,7 +144,7 @@ func (a *App) operatorTenant(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	v, err := a.operatorTenantView(r, t)
+	v, err := a.operatorTenantViewOf(r, t)
 	if err != nil {
 		return err
 	}
@@ -160,38 +186,62 @@ func (a *App) operatorUser(w http.ResponseWriter, r *http.Request) error {
 	return a.writeOperatorUser(w, r, u)
 }
 
+type tenantRef struct {
+	TenantID string `json:"tenantId"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+	Role     string `json:"role"`
+}
+
+// operatorUserTenants lists the workspaces a user is in: their memberships, then one batch read.
+func (a *App) operatorUserTenants(ctx context.Context, userID string) ([]tenantRef, error) {
+	ms, err := a.Store.ListMemberships(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(ms))
+	for _, m := range ms {
+		ids = append(ids, m.TenantID)
+	}
+	found, err := a.Store.GetTenants(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := []tenantRef{}
+	for _, m := range ms {
+		if t, ok := found[m.TenantID]; ok {
+			out = append(out, tenantRef{t.ID, t.Name, t.Kind, m.Role})
+		}
+	}
+	return out, nil
+}
+
 // writeOperatorUser answers the operator's view of one user.
 func (a *App) writeOperatorUser(w http.ResponseWriter, r *http.Request, u User) error {
 	// The view must not depend on AuthGate: a user write has already happened when this runs, so an
 	// outage only drops factorCount.
-	f, ferr := a.AuthGate.Factors(r.Context(), u.ID)
+	var f authgate.Factors
+	var ferr error
+	var tenants []tenantRef
+	g, gctx := errgroup.WithContext(r.Context())
+	g.Go(func() error {
+		f, ferr = a.AuthGate.Factors(gctx, u.ID)
+		return nil // never fails the group: a factors failure only drops factorCount
+	})
+	g.Go(func() error {
+		var err error
+		tenants, err = a.operatorUserTenants(gctx, u.ID)
+		return err
+	})
+	if err := g.Wait(); err != nil {
+		return err
+	}
 	if ferr != nil {
 		slog.Warn("portal: operator view without factorCount", "user", u.ID, "err", ferr)
 	}
 	count := len(f.WebAuthn)
 	if f.PIN {
 		count++
-	}
-	ms, err := a.Store.ListMemberships(r.Context(), u.ID)
-	if err != nil {
-		return err
-	}
-	type tenantRef struct {
-		TenantID string `json:"tenantId"`
-		Name     string `json:"name"`
-		Kind     string `json:"kind"`
-		Role     string `json:"role"`
-	}
-	tenants := []tenantRef{}
-	for _, m := range ms {
-		t, err := a.Store.GetTenant(r.Context(), m.TenantID)
-		if errors.Is(err, ErrTenantNotFound) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		tenants = append(tenants, tenantRef{t.ID, t.Name, t.Kind, m.Role})
 	}
 	out := map[string]any{
 		"userId": u.ID, "email": u.Email, "displayName": u.DisplayName, "tenants": tenants,
@@ -252,7 +302,7 @@ func (a *App) operatorSetTenantSuspended(suspend bool) func(http.ResponseWriter,
 				slog.Warn("portal: tenant owner notice not sent", "kind", kind, "err", err)
 			}
 		}
-		v, err := a.operatorTenantView(r, t)
+		v, err := a.operatorTenantViewOf(r, t)
 		if err != nil {
 			return err
 		}
