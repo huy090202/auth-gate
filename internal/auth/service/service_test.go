@@ -256,11 +256,14 @@ func TestRecoveryLockoutSeparate(t *testing.T) {
 	if err := f.svc.EnrollPIN(ctx, f.client, "u1", "493817"); err != nil {
 		t.Fatal(err)
 	}
-	for range f.client.PinPolicy.MaxAttempts - 1 {
+	for i := range f.client.PinPolicy.MaxAttempts - 1 {
 		ch := f.recoveryChallenge(t, "login")
 		var vf service.VerificationFailed
 		if _, _, err := f.svc.VerifyRecoveryCode(ctx, f.client, ch.ID, "AAAAA-AAAAA"); !errors.As(err, &vf) {
 			t.Fatalf("wrong code err = %v", err)
+		}
+		if i == 0 && vf.AttemptsRemaining != ch.MaxAttempts-1 {
+			t.Fatalf("attemptsRemaining = %d, want %d", vf.AttemptsRemaining, ch.MaxAttempts-1)
 		}
 	}
 	ch := f.recoveryChallenge(t, "login")
@@ -306,5 +309,91 @@ func TestRegenerateInvalidates(t *testing.T) {
 	var vf service.VerificationFailed
 	if _, _, err := f.svc.VerifyRecoveryCode(ctx, f.client, f.recoveryChallenge(t, "login").ID, old); !errors.As(err, &vf) {
 		t.Fatalf("old code err = %v, want VerificationFailed", err)
+	}
+}
+
+// Why: a locked-out attacker holding a valid code must not bypass the lockout through a
+// challenge opened before the lock, and the refused code must not be consumed.
+func TestRecoveryLockedRefusesBeforeConsuming(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	code := f.newRecovery(t)[0]
+	x := f.recoveryChallenge(t, "login")
+	var locked service.Locked
+	for range f.client.PinPolicy.MaxAttempts {
+		_, _, err := f.svc.VerifyRecoveryCode(ctx, f.client, f.recoveryChallenge(t, "login").ID, "AAAAA-AAAAA")
+		if err == nil {
+			t.Fatal("wrong code accepted")
+		}
+	}
+	if _, _, err := f.svc.VerifyRecoveryCode(ctx, f.client, x.ID, code); !errors.As(err, &locked) {
+		t.Fatalf("correct code while locked: err = %v, want Locked", err)
+	}
+	f.now = f.now.Add(time.Duration(f.client.PinPolicy.LockoutSec)*time.Second + time.Second)
+	if _, _, err := f.svc.VerifyRecoveryCode(ctx, f.client, f.recoveryChallenge(t, "login").ID, code); err != nil {
+		t.Fatalf("code after the lock passed: %v (it must not have been consumed)", err)
+	}
+}
+
+// Why: a recovery code must never complete a PIN challenge (the token would claim amr pin),
+// and a PIN must never complete a recovery challenge. The refused call must not spend the code
+// or touch the codes' failure counter.
+func TestRecoveryFactorBinding(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	code := f.newRecovery(t)[0]
+	if err := f.svc.EnrollPIN(ctx, f.client, "u1", "493817"); err != nil {
+		t.Fatal(err)
+	}
+	pc, _, err := f.svc.BeginChallenge(ctx, f.client, "u1", "login", challenge.FactorPIN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.VerifyRecoveryCode(ctx, f.client, pc.ID, code); !errors.Is(err, service.ErrWrongFactor) {
+		t.Fatalf("code on pin challenge: err = %v, want ErrWrongFactor", err)
+	}
+	st, err := f.svc.Factors.RecoveryState(ctx, f.client.ID, "u1")
+	if err != nil || st.FailedCount != 0 || st.Left != 10 {
+		t.Fatalf("state = %+v err=%v, want untouched", st, err)
+	}
+	rc := f.recoveryChallenge(t, "login")
+	if _, err := f.svc.VerifyPIN(ctx, f.client, rc.ID, "493817"); !errors.Is(err, service.ErrWrongFactor) {
+		t.Fatalf("pin on recovery challenge: err = %v, want ErrWrongFactor", err)
+	}
+	if _, _, err := f.svc.VerifyRecoveryCode(ctx, f.client, f.recoveryChallenge(t, "login").ID, code); err != nil {
+		t.Fatalf("code after refused cross-factor calls: %v", err)
+	}
+}
+
+// Why: codes are bound to their client and subject. A code leaked from one subject, or from
+// the same subjectId under another client, must not open anything else.
+func TestRecoveryCodesBoundToClientAndSubject(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	code := f.newRecovery(t)[0]
+	if _, err := f.svc.GenerateRecoveryCodes(ctx, f.client, "u2"); err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := f.svc.Clients.Create(ctx, client.CreateInput{Name: "bank", RPID: "bank.example", Origins: []string{"https://bank.example"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.GenerateRecoveryCodes(ctx, other, "u1"); err != nil {
+		t.Fatal(err)
+	}
+	u2, _, err := f.svc.BeginChallenge(ctx, f.client, "u2", "login", challenge.FactorRecoveryCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vf service.VerificationFailed
+	if _, _, err := f.svc.VerifyRecoveryCode(ctx, f.client, u2.ID, code); !errors.As(err, &vf) {
+		t.Fatalf("u1's code on u2: err = %v, want VerificationFailed", err)
+	}
+	oc, _, err := f.svc.BeginChallenge(ctx, other, "u1", "login", challenge.FactorRecoveryCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.svc.VerifyRecoveryCode(ctx, other, oc.ID, code); !errors.As(err, &vf) {
+		t.Fatalf("client A's code under client B: err = %v, want VerificationFailed", err)
 	}
 }
