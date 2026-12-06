@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -121,12 +122,26 @@ const (
 // turnstileRequired reads both counters before the password is looked at.
 func (a *App) turnstileRequired(ctx context.Context, ip, acct string) (bool, error) {
 	now := a.now()
-	for _, c := range [][2]string{{failIP, ip}, {failAcct, acct}} {
-		n, err := a.Store.FailCount(ctx, c[0], c[1], now)
-		if err != nil {
-			return false, err
+	scopes := [2][2]string{{failIP, ip}, {failAcct, acct}}
+	var (
+		counts [2]int
+		errs   [2]error
+		wg     sync.WaitGroup
+	)
+	for i, c := range scopes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			counts[i], errs[i] = a.Store.FailCount(ctx, c[0], c[1], now)
+		}()
+	}
+	wg.Wait()
+	// Decided in the order of the scopes, as if read one after the other.
+	for i := range scopes {
+		if errs[i] != nil {
+			return false, errs[i]
 		}
-		if n >= turnstileAfter {
+		if counts[i] >= turnstileAfter {
 			return true, nil
 		}
 	}
@@ -304,15 +319,31 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) error {
 // nothing, or someone who holds the password could reset the counters that the
 // wrong second-factor guesses feed.
 func (a *App) completeSignIn(ctx context.Context, u User) error {
-	if err := a.Store.ResetLoginFailures(ctx, u.ID); err != nil {
-		return err
+	// The three writes are independent, so they run together and none is skipped.
+	var (
+		resetErr, clearErr, noteErr error
+		wg                          sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		resetErr = a.resetLoginFailures(ctx, u.ID)
+	}()
+	go func() {
+		defer wg.Done()
+		clearErr = a.clearFail(ctx, failAcct, emailHash(u.Email))
+	}()
+	noteErr = a.setLastSignIn(ctx, u.ID, a.now())
+	wg.Wait()
+	if resetErr != nil {
+		return resetErr
 	}
-	if err := a.Store.ClearFail(ctx, failAcct, emailHash(u.Email)); err != nil {
-		return err
+	if clearErr != nil {
+		return clearErr
 	}
 	// Best effort: a failed note must not turn a good sign-in into an error.
-	if err := a.Store.SetLastSignIn(ctx, u.ID, a.now()); err != nil {
-		slog.Warn("portal: record last sign-in", "user", u.ID, "err", err)
+	if noteErr != nil {
+		slog.Warn("portal: record last sign-in", "user", u.ID, "err", noteErr)
 	}
 	return nil
 }

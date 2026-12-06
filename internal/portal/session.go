@@ -49,8 +49,8 @@ func hashToken(token string) string { return websession.HashToken(token) }
 // read with a consistent read on every request, so a password reset, suspension
 // or deletion shows on the next call; the session is refused when the user is
 // gone, unverified or suspended, or its epoch no longer matches. A session of
-// any stage then spends the user's bucket (burst 60, then one per second)
-// before the route's stage rule or handler runs.
+// any stage spends the user's bucket (burst 60, then one per second), while
+// the user is read, before the route's stage rule or handler runs.
 func (a *App) guard() websession.Guard {
 	return websession.Guard{
 		Store: a.Store.sessions(), CookieName: a.cookieName(), Secure: !a.Config.Dev, Now: a.now,
@@ -68,8 +68,8 @@ func (a *App) guard() websession.Guard {
 			return u, u.SessionEpoch, true, nil
 		},
 		Known: func(ctx context.Context, acct any) { auditlog.SetActor(ctx, acct.(User).ID, acct.(User).DisplayName) },
-		Limit: func(ctx context.Context, _ websession.Session, acct any) error {
-			return a.spendUser(ctx, acct.(User).ID)
+		Limit: func(ctx context.Context, x websession.Session) error {
+			return a.spendUser(ctx, x.Extra["userId"])
 		},
 		Attach: func(ctx context.Context, x websession.Session, acct any) context.Context {
 			return context.WithValue(ctx, ctxKey{}, sessionCtx{s: fromWeb(x), u: acct.(User)})

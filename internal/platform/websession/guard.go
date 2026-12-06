@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/huy090202/auth-gate/internal/platform/webapi"
@@ -49,11 +50,13 @@ type Guard struct {
 	// Known, when set, runs once the account is loaded and its epoch matches,
 	// before the stage is checked (the app records the actor for its audit log).
 	Known func(ctx context.Context, acct any)
-	// Limit, when set, runs for every session whose account was loaded and whose
-	// epoch matches, whatever its stage, and before the stage is checked: a
-	// request the route then refuses for its stage has still spent. A non-nil
-	// error answers the request (rate limits).
-	Limit func(ctx context.Context, x Session, acct any) error
+	// Limit, when set, runs for every session that passed the expiry check,
+	// concurrently with Load, whatever its stage, and before the stage is
+	// checked: a request the route then refuses for its stage has still spent,
+	// and so has one whose account Load refuses. It sees only the session. A
+	// non-nil error answers the request (rate limits), but only once Load has
+	// accepted the account: a refused account is answered as refused.
+	Limit func(ctx context.Context, x Session) error
 	// Attach returns the request context carrying the session and account.
 	Attach func(ctx context.Context, x Session, acct any) context.Context
 }
@@ -175,7 +178,19 @@ func (g Guard) Middleware(extra []string, stages ...Stage) func(http.Handler) ht
 				g.Reject(w, r, hash)
 				return
 			}
+			// Load and Limit are independent reads, so they overlap. Neither
+			// cancels the other: Load's outcome decides first, whatever Limit said.
+			var limitErr error
+			var limited sync.WaitGroup
+			if g.Limit != nil {
+				limited.Add(1)
+				go func() {
+					defer limited.Done()
+					limitErr = g.Limit(r.Context(), x)
+				}()
+			}
 			acct, epoch, ok, err := g.Load(r.Context(), x)
+			limited.Wait()
 			if err != nil {
 				webapi.WriteErr(w, err)
 				return
@@ -187,11 +202,9 @@ func (g Guard) Middleware(extra []string, stages ...Stage) func(http.Handler) ht
 			if g.Known != nil {
 				g.Known(r.Context(), acct)
 			}
-			if g.Limit != nil {
-				if err := g.Limit(r.Context(), x, acct); err != nil {
-					webapi.WriteErr(w, err)
-					return
-				}
+			if limitErr != nil {
+				webapi.WriteErr(w, limitErr)
+				return
 			}
 			if !stageAllowed(x.Stage, stages) {
 				webapi.WriteErr(w, stageError(x.Stage))

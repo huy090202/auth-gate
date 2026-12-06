@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"sync"
 
 	"github.com/huy090202/auth-gate/internal/platform/id"
 	"github.com/huy090202/auth-gate/internal/platform/webapi"
@@ -46,22 +47,35 @@ func (a *App) memberAny(allowDeleting bool, roles ...string) func(http.Handler) 
 				notFound(w, r)
 				return
 			}
-			m, err := a.Store.GetMembership(r.Context(), tenantID, u.ID)
-			if errors.Is(err, ErrNotMember) {
+			// The two reads are independent, so they overlap; the answer is decided
+			// in the same order as if they ran one after the other.
+			var (
+				m          Membership
+				t          Tenant
+				mErr, tErr error
+				wg         sync.WaitGroup
+			)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				m, mErr = a.getMembership(r.Context(), tenantID, u.ID)
+			}()
+			t, tErr = a.getTenant(r.Context(), tenantID)
+			wg.Wait()
+			if errors.Is(mErr, ErrNotMember) {
 				notFound(w, r)
 				return
 			}
-			if err != nil {
-				webapi.WriteErr(w, err)
+			if mErr != nil {
+				webapi.WriteErr(w, mErr)
 				return
 			}
-			t, err := a.Store.GetTenant(r.Context(), tenantID)
-			if errors.Is(err, ErrTenantNotFound) || (err == nil && t.Kind == KindOrg && t.DeletingAt != nil && !allowDeleting) {
+			if errors.Is(tErr, ErrTenantNotFound) || (tErr == nil && t.Kind == KindOrg && t.DeletingAt != nil && !allowDeleting) {
 				notFound(w, r)
 				return
 			}
-			if err != nil {
-				webapi.WriteErr(w, err)
+			if tErr != nil {
+				webapi.WriteErr(w, tErr)
 				return
 			}
 			setAuditTenant(r.Context(), tenantID)
