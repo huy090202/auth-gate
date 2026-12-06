@@ -318,7 +318,7 @@ func (c *Client) GetOwner(ctx context.Context, tenantID string) (json.RawMessage
 }
 
 // GetOwners returns the counters of up to 50 tenants in one call, as {"owners":[...]}.
-// A tenant with no owner item is left out of the answer.
+// There is one owner per id, in order; a tenant with no owner item has the defaults.
 func (c *Client) GetOwners(ctx context.Context, tenantIDs []string) (json.RawMessage, error) {
 	return c.admin(ctx, http.MethodGet, "/api/owners?ids="+strings.Join(tenantIDs, ","), nil)
 }

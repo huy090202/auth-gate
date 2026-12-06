@@ -33,8 +33,8 @@ func writeOwner(w http.ResponseWriter, o client.Owner, err error) {
 	httpx.WriteJSON(w, http.StatusOK, viewOwner(o))
 }
 
-// getOwners answers the owners of up to 50 tenants with one batched read. A tenant
-// with no owner item is left out. An invalid ids list is 400 invalid_id.
+// getOwners answers the owners of up to 50 tenants with one batched read, one
+// view per id in the order given; a tenant with no owner item has the defaults. An invalid ids list is 400 invalid_id.
 func (h *admin) getOwners(w http.ResponseWriter, r *http.Request) {
 	owners, err := h.svc.GetOwners(r.Context(), strings.Split(r.URL.Query().Get("ids"), ","))
 	if errors.Is(err, client.ErrInvalid) || errors.Is(err, id.ErrInvalid) {

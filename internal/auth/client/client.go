@@ -365,8 +365,9 @@ func (s *Service) GetOwner(ctx context.Context, tenantID string) (Owner, error) 
 // maxOwnersBatch is the most tenants one batch read answers.
 const maxOwnersBatch = 50
 
-// GetOwners returns the counters of up to 50 tenants, in the order given. A tenant
-// that has no owner item is left out. Duplicate ids answer once.
+// GetOwners returns the counters of up to 50 tenants, in the order given, one per
+// id (a repeated id answers at each position). A tenant with no owner item has the
+// defaults, as GetOwner does.
 func (s *Service) GetOwners(ctx context.Context, ids []string) ([]Owner, error) {
 	if len(ids) < 1 || len(ids) > maxOwnersBatch {
 		return nil, fmt.Errorf("%w: ids must be 1 to %d", ErrInvalid, maxOwnersBatch)
@@ -380,13 +381,9 @@ func (s *Service) GetOwners(ctx context.Context, ids []string) ([]Owner, error) 
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Owner, 0, len(found))
-	seen := make(map[string]bool, len(ids))
-	for _, t := range ids {
-		if o, ok := found[t]; ok && !seen[t] {
-			seen[t] = true
-			out = append(out, o)
-		}
+	out := make([]Owner, len(ids))
+	for i, t := range ids {
+		out[i] = found[t]
 	}
 	return out, nil
 }

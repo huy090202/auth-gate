@@ -41,8 +41,8 @@ type Store interface {
 	DeleteClient(ctx context.Context, c Client, at time.Time, by DisabledBy) error
 	// GetOwner returns the tenant's counters; an unknown tenant gets the defaults.
 	GetOwner(ctx context.Context, tenantID string) (Owner, error)
-	// GetOwners returns the counters of the tenants that have an owner item, with
-	// one batched read. A tenant without an item is absent from the map.
+	// GetOwners returns the counters of every given tenant with one batched read.
+	// A tenant without an item gets the defaults, as GetOwner does.
 	GetOwners(ctx context.Context, tenantIDs []string) (map[string]Owner, error)
 	// SetQuota sets the tenant's client quota, creating its counters if needed.
 	SetQuota(ctx context.Context, tenantID string, quota int) error
@@ -288,6 +288,11 @@ func (s *dynamoStore) GetOwners(ctx context.Context, tenantIDs []string) (map[st
 		}
 		t := strings.TrimPrefix(pk, "OWNER#")
 		owners[t] = ownerFromItem(t, item)
+	}
+	for _, t := range tenantIDs {
+		if _, ok := owners[t]; !ok {
+			owners[t] = ownerFromItem(t, nil)
+		}
 	}
 	return owners, nil
 }

@@ -1052,13 +1052,16 @@ func TestGetOwnersBatch(t *testing.T) {
 	var got struct {
 		Owners []struct {
 			TenantID    string `json:"tenantId"`
+			ClientCount int    `json:"clientCount"`
 			ClientQuota int    `json:"clientQuota"`
 		} `json:"owners"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if len(got.Owners) != 2 || got.Owners[0].TenantID != b || got.Owners[0].ClientQuota != 8 || got.Owners[1].TenantID != a || got.Owners[1].ClientQuota != 7 {
+	if len(got.Owners) != 3 || got.Owners[0].TenantID != b || got.Owners[0].ClientQuota != 8 ||
+		got.Owners[1].TenantID != missing || got.Owners[1].ClientQuota != client.DefaultClientQuota || got.Owners[1].ClientCount != 0 ||
+		got.Owners[2].TenantID != a || got.Owners[2].ClientQuota != 7 {
 		t.Fatalf("owners: %s", w.Body)
 	}
 	if n.Count("BatchGetItem") != 1 || n.Count("GetItem") != 0 {

@@ -605,8 +605,8 @@ func (s *Service) GetOwner(ctx context.Context, tenantID string) (client.Owner, 
 	return s.Clients.GetOwner(ctx, tenantID)
 }
 
-// GetOwners returns the counters of up to 50 tenants that have an owner item, in the
-// order given. A tenant id that is not a canonical ULID is id.ErrInvalid; a count
+// GetOwners returns the counters of up to 50 tenants, one per id in the order given;
+// a tenant with no owner item has the defaults. A tenant id that is not a canonical ULID is id.ErrInvalid; a count
 // outside 1 to 50 is client.ErrInvalid.
 func (s *Service) GetOwners(ctx context.Context, ids []string) ([]client.Owner, error) {
 	for _, t := range ids {
