@@ -49,25 +49,33 @@ func (st *Store) PutAudit(ctx context.Context, e AuditEntry) error {
 		}
 		it["detail"] = &types.AttributeValueMemberM{Value: m}
 	}
-	if !isSuspension(e) {
-		if _, err := st.DB.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(st.Table), Item: it}); err != nil {
-			return fmt.Errorf("put audit: %w", err)
-		}
-		return nil
+	if _, err := st.DB.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(st.Table), Item: it}); err != nil {
+		return fmt.Errorf("put audit: %w", err)
 	}
-	// A suspension that happened also replaces the target's last-suspension item, in the
-	// same transaction, so the pages read one item instead of searching the audit.
+	if isSuspension(e) {
+		st.putLastSuspension(ctx, e, at)
+	}
+	return nil
+}
+
+// putLastSuspension replaces the target's last-suspension item, so the pages read one item
+// instead of searching the audit. It is a courtesy after the audit entry is stored: the
+// newest suspension wins (ts is fixed-width UTC, so string order is time order), a lost race
+// is not an error, and any other failure is logged, never returned.
+func (st *Store) putLastSuspension(ctx context.Context, e AuditEntry, at time.Time) {
 	last := item{
 		"pk": s(lastSuspensionPK(e.Target)), "sk": s(e.Action),
 		"reason": s(truncate(e.Detail["reason"], maxAuditTarget)), "username": s(e.Username), "at": s(ts(at)),
 	}
-	err := dynamo.TransactWrite(ctx, st.DB,
-		types.TransactWriteItem{Put: &types.Put{TableName: aws.String(st.Table), Item: it}},
-		types.TransactWriteItem{Put: &types.Put{TableName: aws.String(st.Table), Item: last}})
-	if err != nil {
-		return fmt.Errorf("put audit: %w", err)
+	_, err := st.DB.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName: aws.String(st.Table), Item: last,
+		ConditionExpression:       aws.String("attribute_not_exists(#at) OR #at < :at"),
+		ExpressionAttributeNames:  map[string]string{"#at": "at"},
+		ExpressionAttributeValues: item{":at": s(ts(at))},
+	})
+	if err != nil && !dynamo.IsConditionFailed(err) {
+		slog.Warn("console: last suspension", "err", err)
 	}
-	return nil
 }
 
 // isSuspension reports whether e records a suspension that took effect, fully or in part.
