@@ -61,7 +61,7 @@ func batchChunkGet(ctx context.Context, c *dynamodb.Client, table string, keys [
 		}
 		request = map[string]types.KeysAndAttributes{table: res.UnprocessedKeys[table]}
 		// Jitter between half and the full delay.
-		wait := delay/2 + time.Duration(rand.Int64N(int64(delay/2)+1))
+		wait := delay/2 + time.Duration(rand.Int64N(int64(delay/2)+1)) //nolint:gosec // G404: backoff jitter, not a security value
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("dynamo batch get: %w", ctx.Err())
