@@ -16,6 +16,7 @@ import (
 
 // NewVerify returns the verify-role API behind the client access key.
 // Every authenticated call spends a token from its client's bucket.
+// The access line wraps everything, so refused calls are logged too.
 // The origin-verify wrapper is applied in main.
 func NewVerify(svc *service.Service, clients *client.Service, limiter *ratelimit.Limiter) http.Handler {
 	h := &verify{svc: svc}
@@ -34,7 +35,7 @@ func NewVerify(svc *service.Service, clients *client.Service, limiter *ratelimit
 	prefetch := func(ctx context.Context, clientID string) context.Context {
 		return ratelimit.WithPending(ctx, limiter.Prefetch(ctx, clientID))
 	}
-	return httpx.RequireKey("x-internal-access-key", clients.KeyFuncWith(prefetch))(limitClient(limiter)(mux))
+	return accessLog(mux, httpx.RequireKey("x-internal-access-key", clients.KeyFuncWith(prefetch))(limitClient(limiter)(mux)))
 }
 
 type verify struct{ svc *service.Service }
