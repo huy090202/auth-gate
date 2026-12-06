@@ -7,11 +7,15 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/huy090202/auth-gate/internal/console"
 	"github.com/huy090202/auth-gate/internal/console/consoletest"
 	"github.com/huy090202/auth-gate/internal/platform/authgate"
+	"github.com/huy090202/auth-gate/internal/platform/dynamo/dynamotest"
 	"github.com/huy090202/auth-gate/internal/platform/id"
 )
 
@@ -66,11 +70,11 @@ func TestOperatorRoutesNeedSession(t *testing.T) {
 	}
 }
 
-// failOwners fails every AuthGate owner call, so the list's enrichment has nothing to add.
+// failOwners fails every AuthGate owner call (one owner or the batched list), so the list's enrichment has nothing to add.
 type failOwners struct{ next http.RoundTripper }
 
 func (f failOwners) RoundTrip(r *http.Request) (*http.Response, error) {
-	if strings.Contains(r.URL.Path, "/api/owners/") {
+	if strings.Contains(r.URL.Path, "/api/owners") {
 		return nil, errors.New("down")
 	}
 	return f.next.RoundTrip(r)
@@ -241,5 +245,170 @@ func TestTenantUnsuspendRoute(t *testing.T) {
 	want(t, b.Do("POST", "/api/tenants/"+tid+"/unsuspend", nil, tokHeader, b.StepUp("tenant-unsuspend", tid)), 200, "")
 	if tn, _ := h.Portal.Tenant(tid); tn.SuspendedAt != "" {
 		t.Fatal("still suspended")
+	}
+}
+
+// Why: the page reads the last suspension from the one item the suspend wrote, so a busy audit month cannot slow it, and a refused suspend must leave no item behind.
+func TestSuspendWritesLastSuspension(t *testing.T) {
+	h := consoletest.New(t)
+	b, _ := fullAdmin(t, h, "ada", console.RoleAdmin)
+	tid := h.Portal.AddTenant(consoletest.FakeTenant{Name: "Acme"})
+	other := h.Portal.AddTenant(consoletest.FakeTenant{Name: "Other"})
+	path := "/api/tenants/" + tid + "/suspend"
+	want(t, b.Do("POST", path, map[string]string{"reason": "chargeback"}, tokHeader, b.StepUp("tenant-suspend", tid)), 200, "")
+
+	d := h.Deps
+	var c *dynamotest.Counter
+	d.DB, c = dynamotest.Counting(t, h.Deps.DB)
+	b2 := h.BrowserFor(console.New(d))
+	b2.SetCookie(b.CookieValue())
+	want(t, b2.Do("GET", "/api/tenants/"+other, nil), 200, "")
+	base := c.Count("GetItem") // the session read and the other page's one last-suspension read
+	c.Reset()
+	r := b2.Do("GET", "/api/tenants/"+tid, nil)
+	want(t, r, 200, "")
+	var tp struct {
+		Last struct{ Reason, Username string } `json:"lastSuspension"`
+	}
+	if err := json.Unmarshal(r.Body, &tp); err != nil || tp.Last.Reason != "chargeback" || tp.Last.Username != "ada" {
+		t.Fatalf("page: %s %v", r.Body, err)
+	}
+	if got := c.Count("GetItem"); got != base || c.Count("Query") != 0 {
+		t.Fatalf("GetItem %d (want %d), Query %d (want 0)", got, base, c.Count("Query"))
+	}
+}
+
+// Why: a refused suspension is not a suspension; the page must not show a reason for one that never happened.
+func TestRefusedSuspendWritesNoLastSuspension(t *testing.T) {
+	h := consoletest.New(t)
+	b, _ := fullAdmin(t, h, "ada", console.RoleAdmin)
+	tid := h.Portal.AddTenant(consoletest.FakeTenant{Name: "Acme"})
+	want(t, b.Do("POST", "/api/tenants/"+tid+"/suspend", map[string]string{"reason": " "}, tokHeader, b.StepUp("tenant-suspend", tid)), 400, "invalid_reason")
+	v, err := h.Store().LastSuspension(context.Background(), "tenant-suspend", tid)
+	if err != nil || v != nil {
+		t.Fatalf("item = %+v, %v; want none", v, err)
+	}
+	if r := b.Do("GET", "/api/tenants/"+tid, nil); strings.Contains(string(r.Body), "lastSuspension") {
+		t.Fatalf("page: %s", r.Body)
+	}
+}
+
+// hookTransport runs before for every request, then sends it on.
+type hookTransport struct {
+	next   http.RoundTripper
+	before func(*http.Request)
+}
+
+func (h hookTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	h.before(r)
+	return h.next.RoundTrip(r)
+}
+
+// Why: the four reads of the tenant page are independent; a sequential page costs the sum of them. A barrier proves overlap without a time budget: each read waits for the other three to have started.
+func TestTenantPageBranchesOverlap(t *testing.T) {
+	h := consoletest.New(t)
+	b, _ := fullAdmin(t, h, "ada", console.RoleAdmin)
+	tid := h.Portal.AddTenant(consoletest.FakeTenant{Name: "Acme"})
+
+	var arrived atomic.Int32
+	var missed atomic.Int32
+	all := make(chan struct{})
+	meet := func() {
+		if arrived.Add(1) == 4 {
+			close(all)
+		}
+		select {
+		case <-all:
+		case <-time.After(2 * time.Second):
+			missed.Add(1)
+		}
+	}
+	d := h.Deps
+	hc := *h.AuthGate.HTTP
+	hc.Transport = hookTransport{hc.Transport, func(r *http.Request) {
+		if strings.Contains(r.URL.Path, "/api/owners/") || strings.HasSuffix(r.URL.Path, "/api/clients") {
+			meet()
+		}
+	}}
+	d.AuthGate = &authgate.Client{BaseURL: h.AuthGateURL, ClientKey: h.ClientKey, AdminKey: consoletest.AdminKey, HTTP: &hc}
+	pc := *h.Deps.Portal.HTTP
+	pc.Transport = hookTransport{pc.Transport, func(r *http.Request) {
+		if r.URL.Path == "/api/operator/tenants/"+tid {
+			meet()
+		}
+	}}
+	pcl := *h.Deps.Portal
+	pcl.HTTP = &pc
+	d.Portal = &pcl
+	b2 := h.BrowserFor(console.NewWithLastSuspension(d, func(context.Context, string, string) error { meet(); return nil }))
+	b2.SetCookie(b.CookieValue())
+	want(t, b2.Do("GET", "/api/tenants/"+tid, nil), 200, "")
+	if missed.Load() != 0 || arrived.Load() != 4 {
+		t.Fatalf("the reads did not run at the same time: %d arrived, %d timed out", arrived.Load(), missed.Load())
+	}
+}
+
+// Why: which read fails first must not change the answer; the Portal's error wins, as it did when the reads ran in turn.
+func TestTenantPageErrorPrecedence(t *testing.T) {
+	h := consoletest.New(t)
+	b, _ := fullAdmin(t, h, "ada", console.RoleAdmin)
+	tid := h.Portal.AddTenant(consoletest.FakeTenant{Name: "Acme"})
+	d := h.Deps
+	hc := *h.AuthGate.HTTP
+	hc.Transport = failOwners{hc.Transport}
+	d.AuthGate = &authgate.Client{BaseURL: h.AuthGateURL, ClientKey: h.ClientKey, AdminKey: consoletest.AdminKey, HTTP: &hc}
+	b2 := h.BrowserFor(console.New(d))
+	b2.SetCookie(b.CookieValue())
+	want(t, b2.Do("GET", "/api/tenants/"+tid, nil), 502, "")
+	h.Portal.SetDown(true)
+	want(t, b2.Do("GET", "/api/tenants/"+tid, nil), 502, "portal_unavailable")
+}
+
+// Why: a page of 50 tenants must cost AuthGate one request, not fifty; and the counts must land on the right rows.
+func TestTenantListOneOwnersCall(t *testing.T) {
+	h := consoletest.New(t)
+	b, _ := fullAdmin(t, h, "ada", console.RoleAdmin)
+	var ids []string
+	for i := range 50 {
+		ids = append(ids, h.Portal.AddTenant(consoletest.FakeTenant{Name: "T" + strconv.Itoa(i)}))
+	}
+	if _, err := h.AuthGate.SetClientQuota(context.Background(), ids[7], 9); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var calls []string
+	d := h.Deps
+	hc := *h.AuthGate.HTTP
+	hc.Transport = hookTransport{hc.Transport, func(r *http.Request) {
+		if strings.Contains(r.URL.Path, "/api/owners") {
+			mu.Lock()
+			calls = append(calls, strings.TrimPrefix(r.URL.Path, "/admin")+"?"+r.URL.Query().Encode()[:4])
+			mu.Unlock()
+		}
+	}}
+	d.AuthGate = &authgate.Client{BaseURL: h.AuthGateURL, ClientKey: h.ClientKey, AdminKey: consoletest.AdminKey, HTTP: &hc}
+	b2 := h.BrowserFor(console.New(d))
+	b2.SetCookie(b.CookieValue())
+	r := b2.Do("GET", "/api/tenants", nil)
+	want(t, r, 200, "")
+	if len(calls) != 1 || calls[0] != "/api/owners?ids=" {
+		t.Fatalf("owner calls: %q", calls)
+	}
+	var page struct {
+		Tenants []struct {
+			TenantID    string `json:"tenantId"`
+			ClientQuota *int   `json:"clientQuota"`
+		} `json:"tenants"`
+	}
+	if err := json.Unmarshal(r.Body, &page); err != nil || len(page.Tenants) != 50 {
+		t.Fatalf("page: %v, %d rows", err, len(page.Tenants))
+	}
+	for _, row := range page.Tenants {
+		if row.ClientQuota == nil {
+			t.Fatalf("row %s has no quota", row.TenantID)
+		}
+		if (row.TenantID == ids[7]) != (*row.ClientQuota == 9) {
+			t.Fatalf("row %s has quota %d", row.TenantID, *row.ClientQuota)
+		}
 	}
 }

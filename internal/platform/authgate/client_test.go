@@ -206,3 +206,12 @@ func TestOwnerCalls(t *testing.T) {
 		}
 	}
 }
+
+// Why: the Portal and Console fan out several calls to one AuthGate host; with Go's default of 2 idle connections per host, each burst would reconnect.
+func TestNewHTTPClientIdleConns(t *testing.T) {
+	c := authgate.NewHTTPClient()
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok || tr.MaxIdleConnsPerHost != 16 || c.Timeout != authgate.Timeout {
+		t.Fatalf("transport %T %+v, timeout %v", c.Transport, tr, c.Timeout)
+	}
+}

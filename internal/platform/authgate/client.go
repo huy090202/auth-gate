@@ -68,6 +68,15 @@ const maxBody = 1 << 20
 // how late a sent write can land.
 const Timeout = 10 * time.Second
 
+// NewHTTPClient is the HTTP client the Portal and the Console use for AuthGate: the
+// default transport, but keeping 16 idle connections per host so concurrent calls
+// to the one AuthGate host reuse connections.
+func NewHTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = 16
+	return &http.Client{Timeout: Timeout, Transport: tr}
+}
+
 // rolePath adds the role prefix when base is a local address, as `make dev`
 // serves the three roles on one port. It mirrors cmd/smoke.
 func rolePath(base, path string) string {

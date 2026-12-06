@@ -73,7 +73,7 @@ func main() {
 		s3c := s3.NewFromConfig(awsCfg)
 		avatars = avatar.NewS3(s3c, s3.NewPresignClient(s3c), cfg.AvatarBucket)
 	}
-	httpc := &http.Client{Timeout: authgate.Timeout}
+	httpc := authgate.NewHTTPClient()
 	// authgate.Client and Verifier copy this client and refuse redirects themselves.
 	h := console.New(console.Deps{
 		Config:   cfg,
@@ -157,7 +157,7 @@ func runAdmin(args []string) error {
 			if key == "" {
 				return nil, errors.New("the admin key is empty")
 			}
-			return &authgate.Client{BaseURL: base, AdminKey: key, HTTP: &http.Client{Timeout: authgate.Timeout}}, nil
+			return &authgate.Client{BaseURL: base, AdminKey: key, HTTP: authgate.NewHTTPClient()}, nil
 		},
 	}
 	return console.RunAdmin(ctx, args, os.Stdin, os.Stdout, d)

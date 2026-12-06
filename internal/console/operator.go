@@ -19,15 +19,8 @@ import (
 	"github.com/huy090202/auth-gate/internal/platform/webapi"
 )
 
-// ownerConcurrency bounds the AuthGate owner calls that enrich one tenants page.
-const ownerConcurrency = 8
-
-// ownerEnrichTimeout bounds all of those calls together, well under the Lambda timeout.
+// ownerEnrichTimeout bounds the AuthGate owners call that enriches one tenants page, well under the Lambda timeout.
 const ownerEnrichTimeout = 8 * time.Second
-
-// suspensionPages bounds how many audit pages the search for the last suspension
-// reads in one month, so a busy month cannot make a tenant page slow.
-const suspensionPages = 10
 
 // portalError turns a Portal failure into the Console's answer. The Portal being down
 // or misconfigured is 502 and the cause stays in the log; its own 4xx answers pass through.
@@ -245,30 +238,19 @@ func (a *App) listTenants(w http.ResponseWriter, r *http.Request) error {
 	// A slow AuthGate degrades the page (counts absent) rather than outlasting the Lambda.
 	ctx, cancel := context.WithTimeout(r.Context(), ownerEnrichTimeout)
 	defer cancel()
-	sem := make(chan struct{}, ownerConcurrency)
-	var wg sync.WaitGroup
+	var ids []string
+	byID := map[string][]map[string]any{}
 	for _, row := range rows {
 		tid, _ := row["tenantId"].(string)
 		if !clientIDRE.MatchString(tid) {
 			continue
 		}
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer wg.Done()
-			defer func() { <-sem }()
-			raw, err := a.AuthGate.GetOwner(ctx, tid)
-			var o struct {
-				ClientCount *int `json:"clientCount"`
-				ClientQuota *int `json:"clientQuota"`
-			}
-			if err != nil || json.Unmarshal(raw, &o) != nil || o.ClientCount == nil || o.ClientQuota == nil {
-				return
-			}
-			row["clientCount"], row["clientQuota"] = *o.ClientCount, *o.ClientQuota
-		}()
+		ids = append(ids, tid)
+		byID[tid] = append(byID[tid], row)
 	}
-	wg.Wait()
+	if len(ids) > 0 {
+		a.addOwnerCounts(ctx, ids, byID)
+	}
 	out := map[string]any{"tenants": rows}
 	if c, ok := page["nextCursor"]; ok {
 		out["nextCursor"] = c
@@ -277,28 +259,71 @@ func (a *App) listTenants(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// addOwnerCounts fills the rows' client count and quota from one owners call. A failed
+// or malformed answer leaves every row without them.
+func (a *App) addOwnerCounts(ctx context.Context, ids []string, byID map[string][]map[string]any) {
+	raw, err := a.AuthGate.GetOwners(ctx, ids)
+	if err != nil {
+		return
+	}
+	var resp struct {
+		Owners []struct {
+			TenantID    string `json:"tenantId"`
+			ClientCount *int   `json:"clientCount"`
+			ClientQuota *int   `json:"clientQuota"`
+		} `json:"owners"`
+	}
+	if json.Unmarshal(raw, &resp) != nil {
+		return
+	}
+	for _, o := range resp.Owners {
+		if o.ClientCount == nil || o.ClientQuota == nil {
+			continue
+		}
+		for _, row := range byID[o.TenantID] {
+			row["clientCount"], row["clientQuota"] = *o.ClientCount, *o.ClientQuota
+		}
+	}
+}
+
 // getTenant answers the Portal's tenant, AuthGate's owner and the owner's first page of clients.
 func (a *App) getTenant(w http.ResponseWriter, r *http.Request) error {
 	tid, err := tenantID(r)
 	if err != nil {
 		return err
 	}
-	raw, err := a.Portal.GetTenant(r.Context(), tid)
-	if err != nil {
-		return portalError(err)
+	ctx := r.Context()
+	// The four reads are independent, so they run together. Each keeps its own result
+	// and the answer is decided after all four are back, so which one fails first never
+	// changes it: the Portal's error wins, then the owner's, then the clients'.
+	var (
+		wg                          sync.WaitGroup
+		portalRaw, owner, clients   json.RawMessage
+		portalErr, ownerErr, cliErr error
+		last                        *suspensionView
+	)
+	wg.Add(4)
+	go func() { defer wg.Done(); portalRaw, portalErr = a.Portal.GetTenant(ctx, tid) }()
+	go func() { defer wg.Done(); owner, ownerErr = a.AuthGate.GetOwner(ctx, tid) }()
+	go func() { defer wg.Done(); clients, cliErr = a.AuthGate.ListClientsOwned(ctx, tid, "") }()
+	go func() { defer wg.Done(); last = a.lastSuspension(ctx, "tenant-suspend", tid) }()
+	wg.Wait()
+	if portalErr != nil {
+		return portalError(portalErr)
 	}
 	out := map[string]any{}
-	if json.Unmarshal(raw, &out) != nil {
+	if json.Unmarshal(portalRaw, &out) != nil {
 		return portalError(portalapi.ErrUnavailable)
 	}
-	if out["owner"], err = a.AuthGate.GetOwner(r.Context(), tid); err != nil {
-		return webapi.AuthGateError(err)
+	if ownerErr != nil {
+		return webapi.AuthGateError(ownerErr)
 	}
-	if out["clients"], err = a.AuthGate.ListClientsOwned(r.Context(), tid, ""); err != nil {
-		return webapi.AuthGateError(err)
+	if cliErr != nil {
+		return webapi.AuthGateError(cliErr)
 	}
-	if s := a.lastSuspension(r.Context(), "tenant-suspend", tid); s != nil {
-		out["lastSuspension"] = s
+	out["owner"], out["clients"] = owner, clients
+	if last != nil {
+		out["lastSuspension"] = last
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 	return nil
@@ -346,30 +371,18 @@ type suspensionView struct {
 	At       time.Time `json:"at"`
 }
 
-// lastSuspension finds the newest entry of action on target in the Console audit, this
-// month and the one before. A suspension that did not happen (a refused or failed
-// attempt) does not count. It is nil when there is none or the audit cannot be read:
-// the reason is a courtesy on the page, never a reason to fail it.
+// lastSuspension reads the newest suspension of action on target. A suspension that did
+// not happen (a refused or failed attempt) is never stored. It is nil when there is none
+// or the read fails: the reason is a courtesy on the page, never a reason to fail it.
 func (a *App) lastSuspension(ctx context.Context, action, target string) *suspensionView {
-	now := a.now().UTC()
-	for _, month := range []string{now.Format("2006-01"), time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, -1, 0).Format("2006-01")} {
-		cursor := ""
-		for range suspensionPages {
-			entries, next, err := a.Store.ListAudit(ctx, month, cursor)
-			if err != nil {
-				slog.Warn("console: read audit for last suspension", "err", err)
-				return nil
-			}
-			for _, e := range entries {
-				if e.Action == action && e.Target == target && (e.Result == "success" || e.Result == "partial") {
-					return &suspensionView{Reason: e.Detail["reason"], Username: e.Username, At: e.At}
-				}
-			}
-			if next == "" {
-				break
-			}
-			cursor = next
-		}
+	read := a.readLastSuspension
+	if read == nil {
+		read = a.Store.LastSuspension
 	}
-	return nil
+	v, err := read(ctx, action, target)
+	if err != nil {
+		slog.Warn("console: read last suspension", "err", err)
+		return nil
+	}
+	return v
 }

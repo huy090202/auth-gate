@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"log/slog"
 	"net"
 	"net/http"
@@ -41,6 +42,10 @@ type App struct {
 	// beforeAdminWrite, when set, runs after an /admins action spent its token and
 	// before it writes. Tests use it to interleave.
 	beforeAdminWrite func()
+
+	// readLastSuspension, when set, replaces Store.LastSuspension. Tests use it to
+	// observe the tenant page's reads.
+	readLastSuspension func(ctx context.Context, action, target string) (*suspensionView, error)
 }
 
 // authLimit is the per-IP bucket on /api/auth/*: 10 at once, then one per 6 seconds.

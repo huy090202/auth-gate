@@ -45,7 +45,7 @@ func main() {
 		}
 	}
 
-	httpc := &http.Client{Timeout: authgate.Timeout}
+	httpc := authgate.NewHTTPClient()
 	deps := portal.Deps{
 		Config:    cfg,
 		DB:        db,
