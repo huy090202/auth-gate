@@ -21,6 +21,8 @@ func NewVerify(svc *service.Service, clients *client.Service, limiter *ratelimit
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/factors/pin", h.enrollPIN)
 	mux.HandleFunc("DELETE /api/factors/pin/{subjectId}", h.deletePIN)
+	mux.HandleFunc("POST /api/factors/recovery-codes", h.generateRecoveryCodes)
+	mux.HandleFunc("DELETE /api/factors/recovery-codes/{subjectId}", h.deleteRecoveryCodes)
 	mux.HandleFunc("GET /api/factors/{subjectId}", h.factors)
 	mux.HandleFunc("POST /api/webauthn/registrations", h.beginRegistration)
 	mux.HandleFunc("POST /api/webauthn/registrations/{registrationId}", h.finishRegistration)
@@ -67,6 +69,38 @@ func (h *verify) deletePIN(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.svc.DeletePIN(r.Context(), c, r.PathValue("subjectId")); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h *verify) generateRecoveryCodes(w http.ResponseWriter, r *http.Request) {
+	c, ok := caller(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		SubjectID string `json:"subjectId"`
+	}
+	if err := httpx.DecodeJSON(r, &body); err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	codes, err := h.svc.GenerateRecoveryCodes(r.Context(), c, body.SubjectID)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"codes": codes, "recoveryCodesLeft": len(codes)})
+}
+
+func (h *verify) deleteRecoveryCodes(w http.ResponseWriter, r *http.Request) {
+	c, ok := caller(w, r)
+	if !ok {
+		return
+	}
+	if err := h.svc.DeleteRecoveryCodes(r.Context(), c, r.PathValue("subjectId")); err != nil {
 		writeServiceError(w, err)
 		return
 	}
@@ -176,8 +210,9 @@ func (h *verify) verifyChallenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		PIN        *string         `json:"pin"`
-		Credential json.RawMessage `json:"credential"`
+		PIN          *string         `json:"pin"`
+		Credential   json.RawMessage `json:"credential"`
+		RecoveryCode *string         `json:"recoveryCode"`
 	}
 	if err := httpx.DecodeJSON(r, &body); err != nil {
 		writeServiceError(w, err)
@@ -185,23 +220,31 @@ func (h *verify) verifyChallenge(w http.ResponseWriter, r *http.Request) {
 	}
 	hasCred := len(body.Credential) > 0 && string(body.Credential) != "null"
 	var (
-		tok service.Token
-		err error
+		tok  service.Token
+		left int
+		err  error
 	)
+	hasPIN, hasCode := body.PIN != nil, body.RecoveryCode != nil
 	switch {
-	case body.PIN != nil && !hasCred:
+	case hasPIN && !hasCred && !hasCode:
 		tok, err = h.svc.VerifyPIN(r.Context(), c, r.PathValue("challengeId"), *body.PIN)
-	case body.PIN == nil && hasCred:
+	case !hasPIN && hasCred && !hasCode:
 		tok, err = h.svc.VerifyWebAuthn(r.Context(), c, r.PathValue("challengeId"), body.Credential)
+	case !hasPIN && !hasCred && hasCode:
+		tok, left, err = h.svc.VerifyRecoveryCode(r.Context(), c, r.PathValue("challengeId"), *body.RecoveryCode)
 	default:
-		// Exactly one of pin or credential is required.
-		err = fmt.Errorf("%w: exactly one of pin or credential", httpx.ErrBadJSON)
+		// Exactly one of pin, credential or recoveryCode is required.
+		err = fmt.Errorf("%w: exactly one of pin, credential or recoveryCode", httpx.ErrBadJSON)
 	}
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"token": tok.Token, "expiresAt": tok.ExpiresAt.UTC().Format(time.RFC3339), "factor": tok.Factor,
-	})
+	}
+	if hasCode {
+		resp["recoveryCodesLeft"] = left
+	}
+	httpx.WriteJSON(w, http.StatusOK, resp)
 }

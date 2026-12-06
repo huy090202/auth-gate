@@ -13,6 +13,16 @@ import (
 // ErrNotFound is returned when a PIN or credential item does not exist.
 var ErrNotFound = errors.New("factor: not found")
 
+// ErrConflict is returned when a versioned write lost a race with another writer.
+var ErrConflict = errors.New("factor: conflict")
+
+// RecoveryState is what a subject has left of its recovery codes.
+type RecoveryState struct {
+	Left        int
+	FailedCount int
+	LockedUntil *time.Time
+}
+
 // PIN is a subject's stored PIN with its lockout state.
 type PIN struct {
 	Record      pin.Record
@@ -57,6 +67,23 @@ type Store interface {
 	// UpdateCredentialUse records a login: the new sign count, backup state and time.
 	UpdateCredentialUse(ctx context.Context, clientID, subjectID, credentialID string, signCount uint32, backupState bool, now time.Time) error
 	DeleteCredential(ctx context.Context, clientID, subjectID, credentialID string) error
+	// ReplaceRecoveryCodes deletes every RC# item and puts one per hash, bumping RCMETA.version
+	// in one transaction conditioned on the version read; a lost race returns ErrConflict.
+	// It also zeroes failedCount and clears lockedUntil. The hashes are made by the caller.
+	ReplaceRecoveryCodes(ctx context.Context, clientID, subjectID string, hashes []string) error
+	// DeleteRecoveryCodes removes every RC# item and RCMETA in one transaction; idempotent.
+	DeleteRecoveryCodes(ctx context.Context, clientID, subjectID string) error
+	// UseRecoveryCode deletes RC#<hash> on attribute_exists; false when it was not there.
+	UseRecoveryCode(ctx context.Context, clientID, subjectID, hash string) (bool, error)
+	// CountRecoveryCodes counts RC# items only (Select COUNT); it does not read RCMETA.
+	CountRecoveryCodes(ctx context.Context, clientID, subjectID string) (int, error)
+	// RecoveryState counts RC# items (Select COUNT, begins_with) and reads RCMETA.
+	RecoveryState(ctx context.Context, clientID, subjectID string) (RecoveryState, error)
+	// RecordRecoveryFailure mirrors RecordPINFailure on RCMETA: post-increment count; reaching
+	// maxAttempts sets lockedUntil = now+lockout and resets the count to 0.
+	RecordRecoveryFailure(ctx context.Context, clientID, subjectID string, maxAttempts int, lockout time.Duration, now time.Time) (failedCount int, lockedUntil *time.Time, err error)
+	// ResetRecoveryFailures zeroes failedCount and clears lockedUntil on RCMETA (no-op if absent).
+	ResetRecoveryFailures(ctx context.Context, clientID, subjectID string) error
 	// PurgeSubject deletes every item under the subject's partition.
 	PurgeSubject(ctx context.Context, clientID, subjectID string) error
 }

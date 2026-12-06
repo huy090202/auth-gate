@@ -9,6 +9,7 @@ import (
 
 	"github.com/huy090202/auth-gate/internal/auth/challenge"
 	"github.com/huy090202/auth-gate/internal/auth/client"
+	"github.com/huy090202/auth-gate/internal/auth/factor"
 	"github.com/huy090202/auth-gate/internal/auth/service"
 	"github.com/huy090202/auth-gate/internal/platform/httpx"
 	"github.com/huy090202/auth-gate/internal/platform/id"
@@ -49,6 +50,8 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		httpx.WriteError(w, http.StatusConflict, "disabled_by_operator", nil)
 	case errors.Is(err, client.ErrNotFound):
 		httpx.WriteError(w, http.StatusNotFound, "client_not_found", nil)
+	case errors.Is(err, factor.ErrConflict):
+		httpx.WriteError(w, http.StatusConflict, "conflict", nil)
 	case errors.Is(err, service.ErrFactorNotFound):
 		httpx.WriteError(w, http.StatusNotFound, "factor_not_found", nil)
 	default:

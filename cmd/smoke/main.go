@@ -67,10 +67,22 @@ func run(base, adminKey string) (err error) {
 	key := created.AccessKey
 	fmt.Println("ok client created", created.ClientID)
 
-	// The client is deleted on every exit path, so a failed run leaves nothing
+	subject := "smoke-" + randHex(6)
+
+	// The subject is purged, then the client is deleted, on every exit path, so a failed run leaves nothing
 	// behind. A run that got this far otherwise must also see the delete answer 204
 	// and the deleted client's key stop working.
 	defer func() {
+		// Purge first: the delete removes the client, and the purge needs it to exist.
+		perr := api.call("DELETE", "/api/clients/"+created.ClientID+"/subjects/"+subject, adminKey, nil, http.StatusNoContent, nil)
+		if perr != nil {
+			fmt.Fprintln(os.Stderr, "cleanup: purge subject:", perr)
+			if err == nil {
+				err = fmt.Errorf("purge subject: %w", perr)
+			}
+		} else {
+			fmt.Println("ok subject purged")
+		}
 		derr := api.call("DELETE", "/api/clients/"+created.ClientID, adminKey, nil, http.StatusNoContent, nil)
 		if derr != nil {
 			fmt.Fprintln(os.Stderr, "cleanup: delete client", created.ClientID+":", derr)
@@ -90,7 +102,6 @@ func run(base, adminKey string) (err error) {
 		fmt.Println("ok deleted client key refused")
 	}()
 
-	subject := "smoke-" + randHex(6)
 	rp := virtualwebauthn.RelyingParty{Name: "smoke", ID: rpID, Origin: origin}
 	auth := virtualwebauthn.NewAuthenticator()
 	cred := virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2)
@@ -177,6 +188,74 @@ func run(base, adminKey string) (err error) {
 		return fmt.Errorf("token: amr = %v", claims.AMR)
 	}
 	fmt.Println("ok token verified")
+
+	// Recovery codes, on the same subject: generate, spend one, and see the spent
+	// code refused.
+	var gen struct {
+		Codes             []string `json:"codes"`
+		RecoveryCodesLeft int      `json:"recoveryCodesLeft"`
+	}
+	if err := api.call("POST", "/api/factors/recovery-codes", key, map[string]any{
+		"subjectId": subject,
+	}, http.StatusCreated, &gen); err != nil {
+		return fmt.Errorf("generate recovery codes: %w", err)
+	}
+	if len(gen.Codes) != 10 || gen.RecoveryCodesLeft != 10 {
+		return fmt.Errorf("generate recovery codes: got %d codes, %d left, want 10 and 10", len(gen.Codes), gen.RecoveryCodesLeft)
+	}
+	fmt.Println("ok recovery codes generated")
+
+	openRecovery := func() (string, error) {
+		var c struct {
+			ChallengeID string `json:"challengeId"`
+		}
+		err := api.call("POST", "/api/challenges", key, map[string]any{
+			"subjectId": subject, "purpose": purpose, "factor": "recovery_code",
+		}, http.StatusCreated, &c)
+		return c.ChallengeID, err
+	}
+	rcID, err := openRecovery()
+	if err != nil {
+		return fmt.Errorf("begin recovery challenge: %w", err)
+	}
+	var rcVerified struct {
+		Token             string `json:"token"`
+		Factor            string `json:"factor"`
+		RecoveryCodesLeft int    `json:"recoveryCodesLeft"`
+	}
+	if err := api.call("POST", "/api/challenges/"+rcID+"/verify", key, map[string]any{
+		"recoveryCode": gen.Codes[0],
+	}, http.StatusOK, &rcVerified); err != nil {
+		return fmt.Errorf("verify recovery code: %w", err)
+	}
+	if rcVerified.Factor != "recovery_code" || rcVerified.RecoveryCodesLeft != 9 {
+		return fmt.Errorf("verify recovery code: factor = %q, left = %d, want recovery_code and 9", rcVerified.Factor, rcVerified.RecoveryCodesLeft)
+	}
+	rcClaims, err := token.VerifyWithJWKS(rcVerified.Token, jwks)
+	if err != nil {
+		return fmt.Errorf("recovery token: %w", err)
+	}
+	if !slices.Equal(rcClaims.AMR, []string{"recovery_code"}) || rcClaims.Purpose != purpose || rcClaims.Subject != subject {
+		return fmt.Errorf("recovery token: amr = %v, purpose = %q, sub = %q", rcClaims.AMR, rcClaims.Purpose, rcClaims.Subject)
+	}
+	fmt.Println("ok recovery code verified")
+
+	rcID, err = openRecovery()
+	if err != nil {
+		return fmt.Errorf("begin second recovery challenge: %w", err)
+	}
+	var refused struct {
+		Error string `json:"error"`
+	}
+	if err := api.call("POST", "/api/challenges/"+rcID+"/verify", key, map[string]any{
+		"recoveryCode": gen.Codes[0],
+	}, http.StatusBadRequest, &refused); err != nil {
+		return fmt.Errorf("spent recovery code: %w", err)
+	}
+	if refused.Error != "verification_failed" {
+		return fmt.Errorf("spent recovery code: error = %q, want verification_failed", refused.Error)
+	}
+	fmt.Println("ok spent recovery code refused")
 
 	// Disabling a client cuts its key off at once but does not unsign what it was
 	// already issued: the token still verifies against the JWKS. Enabling restores

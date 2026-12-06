@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -155,5 +157,266 @@ func TestPruneDeletedTouchesOnlyDeletedClients(t *testing.T) {
 	}
 	if got, err = factor.PruneDeleted(ctx, c, table, true); err != nil || len(got) != 0 {
 		t.Fatalf("rerun = %v err=%v, want empty", got, err)
+	}
+}
+
+func hashes(prefix string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("%s%02d", prefix, i)
+	}
+	return out
+}
+
+// Why: a recovery code is single use; if a second use succeeded, one leaked code would be a
+// permanent second factor.
+func TestUseRecoveryCodeOnce(t *testing.T) {
+	c, table := dynamotest.NewTable(t)
+	s := factor.NewDynamoStore(c, table)
+	ctx := context.Background()
+	if err := s.ReplaceRecoveryCodes(ctx, "c1", "u1", hashes("a", 10)); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{true, false} {
+		got, err := s.UseRecoveryCode(ctx, "c1", "u1", "a03")
+		if err != nil || got != want {
+			t.Fatalf("use %d = %v err=%v, want %v", i, got, err, want)
+		}
+	}
+	if st, err := s.RecoveryState(ctx, "c1", "u1"); err != nil || st.Left != 9 {
+		t.Fatalf("state = %+v err=%v, want Left 9", st, err)
+	}
+}
+
+// Why: two requests with the same stolen code must not both pass; the conditional delete is the
+// only guard.
+func TestUseRecoveryCodeRace(t *testing.T) {
+	c, table := dynamotest.NewTable(t)
+	s := factor.NewDynamoStore(c, table)
+	ctx := context.Background()
+	if err := s.ReplaceRecoveryCodes(ctx, "c1", "u1", hashes("a", 10)); err != nil {
+		t.Fatal(err)
+	}
+	var wins, errs atomic.Int32
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := s.UseRecoveryCode(ctx, "c1", "u1", "a00")
+			if err != nil {
+				errs.Add(1)
+			} else if ok {
+				wins.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if wins.Load() != 1 || errs.Load() != 0 {
+		t.Fatalf("wins=%d errs=%d, want 1 and 0", wins.Load(), errs.Load())
+	}
+}
+
+// Why: two racing regenerations must not leave 20 live codes or a mixed set. Whether a conflict
+// happens is timing; the invariants (10 codes, all from one submitted set) are not.
+func TestReplaceRecoveryCodesRace(t *testing.T) {
+	c, table := dynamotest.NewTable(t)
+	s := factor.NewDynamoStore(c, table)
+	ctx := context.Background()
+	for round := range 15 {
+		subject := fmt.Sprintf("u%d", round)
+		if round%2 == 1 { // odd rounds race on an existing set, even rounds on the very first replace
+			if err := s.ReplaceRecoveryCodes(ctx, "c1", subject, hashes("z", 10)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start := make(chan struct{})
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i, prefix := range []string{"a", "b"} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				errs[i] = s.ReplaceRecoveryCodes(ctx, "c1", subject, hashes(prefix, 10))
+			}()
+		}
+		close(start)
+		wg.Wait()
+		ok := 0
+		for _, err := range errs {
+			switch {
+			case err == nil:
+				ok++
+			case errors.Is(err, factor.ErrConflict):
+			default:
+				t.Fatalf("round %d: unexpected error %v", round, err)
+			}
+		}
+		if ok < 1 {
+			t.Fatalf("round %d: no replace succeeded: %v", round, errs)
+		}
+		if st, err := s.RecoveryState(ctx, "c1", subject); err != nil || st.Left != 10 {
+			t.Fatalf("round %d: state = %+v err=%v, want Left 10", round, st, err)
+		}
+		inA, inB := 0, 0
+		for i, h := range hashes("a", 10) {
+			if factor.HasRecoveryCode(t, s, "c1", subject, h) {
+				inA++
+			}
+			if factor.HasRecoveryCode(t, s, "c1", subject, hashes("b", 10)[i]) {
+				inB++
+			}
+		}
+		if (inA != 10 || inB != 0) && (inA != 0 || inB != 10) {
+			t.Fatalf("round %d: mixed set, %d of A and %d of B live", round, inA, inB)
+		}
+	}
+}
+
+// Why: regenerating is how a leaked set is revoked; an old code that still worked would defeat it.
+func TestReplaceInvalidatesOld(t *testing.T) {
+	c, table := dynamotest.NewTable(t)
+	s := factor.NewDynamoStore(c, table)
+	ctx := context.Background()
+	old, fresh := hashes("a", 10), hashes("b", 10)
+	if err := s.ReplaceRecoveryCodes(ctx, "c1", "u1", old); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.RecordRecoveryFailure(ctx, "c1", "u1", 5, time.Minute, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceRecoveryCodes(ctx, "c1", "u1", fresh); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range old {
+		if ok, err := s.UseRecoveryCode(ctx, "c1", "u1", h); err != nil || ok {
+			t.Fatalf("old %s = %v err=%v, want false", h, ok, err)
+		}
+	}
+	if st, err := s.RecoveryState(ctx, "c1", "u1"); err != nil || st.Left != 10 || st.FailedCount != 0 {
+		t.Fatalf("state = %+v err=%v, want Left 10 and no failures", st, err)
+	}
+	if ok, err := s.UseRecoveryCode(ctx, "c1", "u1", fresh[0]); err != nil || !ok {
+		t.Fatalf("new code = %v err=%v, want true", ok, err)
+	}
+}
+
+// Why: if code failures touched the PIN counter (or the reverse), a wrong code could lock the
+// subject out of its PIN, or an attacker's PIN guesses could burn the recovery path.
+func TestRecoveryFailuresSeparateFromPIN(t *testing.T) {
+	c, table := dynamotest.NewTable(t)
+	s := factor.NewDynamoStore(c, table)
+	ctx := context.Background()
+	rec := pin.Record{Hash: []byte("h"), Salt: []byte("s"), Params: pin.Params{Memory: 64, Time: 1, Threads: 1}}
+	if err := s.PutPIN(ctx, "c1", "u1", factor.PIN{Record: rec, UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceRecoveryCodes(ctx, "c1", "u1", hashes("a", 10)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	for i := 1; i <= 2; i++ {
+		n, locked, err := s.RecordRecoveryFailure(ctx, "c1", "u1", 3, time.Hour, now)
+		if err != nil || n != i || locked != nil {
+			t.Fatalf("failure %d: n=%d locked=%v err=%v", i, n, locked, err)
+		}
+	}
+	n, locked, err := s.RecordRecoveryFailure(ctx, "c1", "u1", 3, time.Hour, now)
+	if err != nil || n != 3 || locked == nil || !locked.Equal(now.Add(time.Hour)) {
+		t.Fatalf("3rd failure: n=%d locked=%v err=%v", n, locked, err)
+	}
+	st, err := s.RecoveryState(ctx, "c1", "u1")
+	if err != nil || st.FailedCount != 0 || st.LockedUntil == nil || st.Left != 10 {
+		t.Fatalf("locked state = %+v err=%v", st, err)
+	}
+	p, err := s.GetPIN(ctx, "c1", "u1")
+	if err != nil || p.FailedCount != 0 || p.LockedUntil != nil {
+		t.Fatalf("pin touched: %+v err=%v", p, err)
+	}
+	if _, _, err := s.RecordPINFailure(ctx, "c1", "u1", 5, time.Hour, now); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ = s.RecoveryState(ctx, "c1", "u1"); st.FailedCount != 0 || st.LockedUntil == nil {
+		t.Fatalf("pin failure changed the code counter: %+v", st)
+	}
+	if err := s.ResetRecoveryFailures(ctx, "c1", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ = s.RecoveryState(ctx, "c1", "u1"); st.LockedUntil != nil || st.FailedCount != 0 {
+		t.Fatalf("after reset: %+v", st)
+	}
+}
+
+// Why: absent RCMETA must not break the failure counter or its reset, and Delete must be
+// idempotent; the service calls these on subjects of any state.
+func TestRecoveryEdgesWithoutMeta(t *testing.T) {
+	c, table := dynamotest.NewTable(t)
+	s := factor.NewDynamoStore(c, table)
+	ctx := context.Background()
+	if err := s.ResetRecoveryFailures(ctx, "c1", "u1"); err != nil {
+		t.Fatalf("reset without meta: %v", err)
+	}
+	if n, _, err := s.RecordRecoveryFailure(ctx, "c1", "u1", 5, time.Hour, time.Now()); err != nil || n != 1 {
+		t.Fatalf("failure without meta: n=%d err=%v", n, err)
+	}
+	if err := s.DeleteRecoveryCodes(ctx, "c1", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteRecoveryCodes(ctx, "c1", "u1"); err != nil {
+		t.Fatalf("second delete: %v", err)
+	}
+	if st, err := s.RecoveryState(ctx, "c1", "u1"); err != nil || st != (factor.RecoveryState{}) {
+		t.Fatalf("state = %+v err=%v, want zero", st, err)
+	}
+}
+
+// Why: purging a subject is the erasure path; codes left behind would survive it.
+func TestPurgeRemovesRecoveryCodes(t *testing.T) {
+	c, table := dynamotest.NewTable(t)
+	s := factor.NewDynamoStore(c, table)
+	ctx := context.Background()
+	if err := s.ReplaceRecoveryCodes(ctx, "c1", "u1", hashes("a", 10)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.RecordRecoveryFailure(ctx, "c1", "u1", 5, time.Hour, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PurgeSubject(ctx, "c1", "u1"); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := s.RecoveryState(ctx, "c1", "u1"); err != nil || st != (factor.RecoveryState{}) {
+		t.Fatalf("state = %+v err=%v, want zero", st, err)
+	}
+}
+
+// Why: two racing regenerations must never leave 20 live codes or a mixed set. The hook makes
+// the loser deterministic: B commits between A's reads and A's transaction.
+func TestReplaceRecoveryCodesConflict(t *testing.T) {
+	c, table := dynamotest.NewTable(t)
+	s := factor.NewDynamoStore(c, table)
+	ctx := context.Background()
+	setA, setB := hashes("a", 10), hashes("b", 10)
+	factor.SetBeforeReplaceTx(s, func() {
+		factor.SetBeforeReplaceTx(s, nil)
+		if err := s.ReplaceRecoveryCodes(ctx, "c1", "u1", setB); err != nil {
+			t.Errorf("inner replace: %v", err)
+		}
+	})
+	if err := s.ReplaceRecoveryCodes(ctx, "c1", "u1", setA); !errors.Is(err, factor.ErrConflict) {
+		t.Fatalf("outer replace err = %v, want ErrConflict", err)
+	}
+	if st, err := s.RecoveryState(ctx, "c1", "u1"); err != nil || st.Left != 10 {
+		t.Fatalf("state = %+v err=%v, want Left 10", st, err)
+	}
+	for _, h := range setA {
+		if ok, err := s.UseRecoveryCode(ctx, "c1", "u1", h); err != nil || ok {
+			t.Fatalf("A hash %s = %v err=%v, want false", h, ok, err)
+		}
+	}
+	for _, h := range setB {
+		if ok, err := s.UseRecoveryCode(ctx, "c1", "u1", h); err != nil || !ok {
+			t.Fatalf("B hash %s = %v err=%v, want true", h, ok, err)
+		}
 	}
 }

@@ -1,0 +1,39 @@
+info:
+  name: "Generate, no key (401)"
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{baseUrl}}/api/factors/recovery-codes"
+  headers:
+    - name: Content-Type
+      value: "application/json"
+  body:
+    type: json
+    data: |-
+      { "subjectId": "{{subjectId}}" }
+
+runtime:
+  scripts:
+    - type: tests
+      code: |-
+        test("401 — the key is required", function() {
+          expect(res.getStatus()).to.equal(401);
+        });
+
+        test('body is exactly {"error":"unauthorized"}', function() {
+          expect(res.getBody()).to.deep.equal({ error: "unauthorized" });
+        });
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
+  Generates recovery codes with no `x-internal-access-key`. **Expected: 401.**
+
+  Harmless on prd: nothing is generated.

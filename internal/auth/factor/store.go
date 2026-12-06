@@ -20,6 +20,9 @@ const batchSize = 25
 type dynamoStore struct {
 	c     *dynamodb.Client
 	table string
+	// beforeReplaceTx is a test seam: nil in production, set only from export_test.go. It runs
+	// after the reads of ReplaceRecoveryCodes and before its transaction.
+	beforeReplaceTx func()
 }
 
 // NewDynamoStore returns a Store backed by the single table.
@@ -240,6 +243,233 @@ func (s *dynamoStore) UpdateCredentialUse(ctx context.Context, clientID, subject
 func (s *dynamoStore) DeleteCredential(ctx context.Context, clientID, subjectID, credentialID string) error {
 	if _, err := s.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{TableName: aws.String(s.table), Key: credKey(clientID, subjectID, credentialID)}); err != nil {
 		return fmt.Errorf("delete credential: %w", err)
+	}
+	return nil
+}
+
+func rcKey(clientID, subjectID, hash string) map[string]types.AttributeValue {
+	return dynamo.Key(subjectPK(clientID, subjectID), "RC#"+hash)
+}
+
+func rcMetaKey(clientID, subjectID string) map[string]types.AttributeValue {
+	return dynamo.Key(subjectPK(clientID, subjectID), "RCMETA")
+}
+
+// rcSortKeys returns the sort keys of every RC# item, read consistently.
+func (s *dynamoStore) rcSortKeys(ctx context.Context, clientID, subjectID string) ([]types.AttributeValue, error) {
+	var sks []types.AttributeValue
+	p := dynamodb.NewQueryPaginator(s.c, &dynamodb.QueryInput{
+		TableName:                 aws.String(s.table),
+		KeyConditionExpression:    aws.String("pk = :pk AND begins_with(sk, :rc)"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":pk": str(subjectPK(clientID, subjectID)), ":rc": str("RC#")},
+		ProjectionExpression:      aws.String("sk"),
+		ConsistentRead:            aws.Bool(true),
+	})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range page.Items {
+			sks = append(sks, it["sk"])
+		}
+	}
+	return sks, nil
+}
+
+func (s *dynamoStore) ReplaceRecoveryCodes(ctx context.Context, clientID, subjectID string, hashes []string) error {
+	pk := subjectPK(clientID, subjectID)
+	// Read RCMETA first: a replace that commits after this read changes the version, so our
+	// condition fails instead of leaving two sets.
+	meta, err := s.c.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(s.table), Key: rcMetaKey(clientID, subjectID), ConsistentRead: aws.Bool(true)})
+	if err != nil {
+		return fmt.Errorf("replace recovery codes: read meta: %w", err)
+	}
+	version := getN(meta.Item, "version")
+	old, err := s.rcSortKeys(ctx, clientID, subjectID)
+	if err != nil {
+		return fmt.Errorf("replace recovery codes: list: %w", err)
+	}
+
+	if s.beforeReplaceTx != nil {
+		s.beforeReplaceTx()
+	}
+	items := make([]types.TransactWriteItem, 0, len(old)+len(hashes)+1)
+	puts := make(map[string]bool, len(hashes))
+	for _, h := range hashes {
+		puts["RC#"+h] = true
+		items = append(items, types.TransactWriteItem{Put: &types.Put{TableName: aws.String(s.table), Item: rcKey(clientID, subjectID, h)}})
+	}
+	for _, sk := range old {
+		// One transaction cannot hold two operations on the same item; the put overwrites it.
+		if v, ok := sk.(*types.AttributeValueMemberS); ok && puts[v.Value] {
+			continue
+		}
+		items = append(items, types.TransactWriteItem{Delete: &types.Delete{TableName: aws.String(s.table), Key: map[string]types.AttributeValue{"pk": str(pk), "sk": sk}}})
+	}
+	metaItem := rcMetaKey(clientID, subjectID)
+	metaItem["version"] = num(version + 1)
+	metaItem["failedCount"] = num(0)
+	items = append(items, types.TransactWriteItem{Put: &types.Put{
+		TableName: aws.String(s.table),
+		Item:      metaItem,
+		// A first replace has no RCMETA, and RCMETA made by a failure count has no version.
+		ConditionExpression:       aws.String("attribute_not_exists(version) OR version = :v"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":v": num(version)},
+	}})
+	if _, err := s.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items}); err != nil {
+		var canceled *types.TransactionCanceledException
+		if errors.As(err, &canceled) {
+			for _, r := range canceled.CancellationReasons {
+				if c := aws.ToString(r.Code); c == "ConditionalCheckFailed" || c == "TransactionConflict" {
+					return ErrConflict
+				}
+			}
+		}
+		return fmt.Errorf("replace recovery codes: %w", err)
+	}
+	return nil
+}
+
+func (s *dynamoStore) DeleteRecoveryCodes(ctx context.Context, clientID, subjectID string) error {
+	pk := subjectPK(clientID, subjectID)
+	sks, err := s.rcSortKeys(ctx, clientID, subjectID)
+	if err != nil {
+		return fmt.Errorf("delete recovery codes: list: %w", err)
+	}
+	sks = append(sks, str("RCMETA"))
+	// A set is 10 codes plus RCMETA. One transaction needs only dynamodb:DeleteItem, which the
+	// verify role has; BatchWriteItem it does not. Deleting an absent item is a no-op, so an
+	// empty subject succeeds.
+	if len(sks) > 100 {
+		return fmt.Errorf("delete recovery codes: %d items exceed one transaction", len(sks))
+	}
+	items := make([]types.TransactWriteItem, 0, len(sks))
+	for _, sk := range sks {
+		items = append(items, types.TransactWriteItem{Delete: &types.Delete{TableName: aws.String(s.table), Key: map[string]types.AttributeValue{"pk": str(pk), "sk": sk}}})
+	}
+	if _, err := s.c.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: items}); err != nil {
+		var canceled *types.TransactionCanceledException
+		if errors.As(err, &canceled) {
+			for _, r := range canceled.CancellationReasons {
+				if aws.ToString(r.Code) == "TransactionConflict" {
+					return ErrConflict
+				}
+			}
+		}
+		return fmt.Errorf("delete recovery codes: %w", err)
+	}
+	return nil
+}
+
+func (s *dynamoStore) UseRecoveryCode(ctx context.Context, clientID, subjectID, hash string) (bool, error) {
+	_, err := s.c.DeleteItem(ctx, &dynamodb.DeleteItemInput{
+		TableName:           aws.String(s.table),
+		Key:                 rcKey(clientID, subjectID, hash),
+		ConditionExpression: aws.String("attribute_exists(pk)"),
+	})
+	if err != nil {
+		var cond *types.ConditionalCheckFailedException
+		if errors.As(err, &cond) {
+			return false, nil
+		}
+		// An in-flight replace transaction holds the item: report it as a lost race.
+		var conflict *types.TransactionConflictException
+		if errors.As(err, &conflict) {
+			return false, ErrConflict
+		}
+		return false, fmt.Errorf("use recovery code: %w", err)
+	}
+	return true, nil
+}
+
+func (s *dynamoStore) CountRecoveryCodes(ctx context.Context, clientID, subjectID string) (int, error) {
+	n := 0
+	p := dynamodb.NewQueryPaginator(s.c, &dynamodb.QueryInput{
+		TableName:                 aws.String(s.table),
+		KeyConditionExpression:    aws.String("pk = :pk AND begins_with(sk, :rc)"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":pk": str(subjectPK(clientID, subjectID)), ":rc": str("RC#")},
+		Select:                    types.SelectCount,
+		ConsistentRead:            aws.Bool(true),
+	})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("count recovery codes: %w", err)
+		}
+		n += int(page.Count)
+	}
+	return n, nil
+}
+
+func (s *dynamoStore) RecoveryState(ctx context.Context, clientID, subjectID string) (RecoveryState, error) {
+	var st RecoveryState
+	left, err := s.CountRecoveryCodes(ctx, clientID, subjectID)
+	if err != nil {
+		return RecoveryState{}, fmt.Errorf("recovery state: %w", err)
+	}
+	st.Left = left
+	meta, err := s.c.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(s.table), Key: rcMetaKey(clientID, subjectID), ConsistentRead: aws.Bool(true)})
+	if err != nil {
+		return RecoveryState{}, fmt.Errorf("recovery state: read meta: %w", err)
+	}
+	if meta.Item == nil {
+		return st, nil
+	}
+	st.FailedCount = int(getN(meta.Item, "failedCount"))
+	if st.LockedUntil, err = getTimePtr(meta.Item, "lockedUntil"); err != nil {
+		return RecoveryState{}, fmt.Errorf("recovery state: %w", err)
+	}
+	return st, nil
+}
+
+func (s *dynamoStore) RecordRecoveryFailure(ctx context.Context, clientID, subjectID string, maxAttempts int, lockout time.Duration, now time.Time) (int, *time.Time, error) {
+	// ADD creates RCMETA when it is absent, so a failure never errors.
+	out, err := s.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                 aws.String(s.table),
+		Key:                       rcMetaKey(clientID, subjectID),
+		UpdateExpression:          aws.String("ADD failedCount :one"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":one": num(1)},
+		ReturnValues:              types.ReturnValueUpdatedNew,
+	})
+	if err != nil {
+		var conflict *types.TransactionConflictException
+		if errors.As(err, &conflict) {
+			return 0, nil, ErrConflict
+		}
+		return 0, nil, fmt.Errorf("record recovery failure: %w", err)
+	}
+	count := int(getN(out.Attributes, "failedCount"))
+	if count < maxAttempts {
+		return count, nil, nil
+	}
+	until := now.Add(lockout)
+	_, err = s.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                 aws.String(s.table),
+		Key:                       rcMetaKey(clientID, subjectID),
+		UpdateExpression:          aws.String("SET lockedUntil = :until, failedCount = :zero"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":until": ts(until), ":zero": num(0)},
+	})
+	if err != nil {
+		return 0, nil, fmt.Errorf("lock recovery codes: %w", err)
+	}
+	return count, &until, nil
+}
+
+func (s *dynamoStore) ResetRecoveryFailures(ctx context.Context, clientID, subjectID string) error {
+	_, err := s.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
+		TableName:                 aws.String(s.table),
+		Key:                       rcMetaKey(clientID, subjectID),
+		UpdateExpression:          aws.String("SET failedCount = :zero REMOVE lockedUntil"),
+		ConditionExpression:       aws.String("attribute_exists(pk)"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":zero": num(0)},
+	})
+	if err != nil {
+		var cond *types.ConditionalCheckFailedException
+		if errors.As(err, &cond) {
+			return nil
+		}
+		return fmt.Errorf("reset recovery failures: %w", err)
 	}
 	return nil
 }

@@ -2,14 +2,12 @@ package portal
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -18,46 +16,10 @@ import (
 
 	"github.com/huy090202/auth-gate/internal/platform/dynamo"
 	"github.com/huy090202/auth-gate/internal/platform/httpx"
+	"github.com/huy090202/auth-gate/internal/platform/recoverycode"
 	"github.com/huy090202/auth-gate/internal/platform/webapi"
 	pmail "github.com/huy090202/auth-gate/internal/portal/mail"
 )
-
-const (
-	// recoveryAlphabet is Crockford's base32: no I, L, O or U.
-	recoveryAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-	recoveryCount    = 10
-	recoveryLen      = 10 // characters, shown as XXXXX-XXXXX
-)
-
-// newRecoveryCodes makes ten random codes. Thirty-two symbols divide 256, so a
-// byte's low five bits are uniform.
-func newRecoveryCodes() ([]string, error) {
-	codes := make([]string, recoveryCount)
-	buf := make([]byte, recoveryLen)
-	for i := range codes {
-		if _, err := rand.Read(buf); err != nil {
-			return nil, fmt.Errorf("recovery code: %w", err)
-		}
-		raw := make([]byte, recoveryLen)
-		for j, b := range buf {
-			raw[j] = recoveryAlphabet[b&31]
-		}
-		codes[i] = string(raw[:5]) + "-" + string(raw[5:])
-	}
-	return codes, nil
-}
-
-// normaliseCode is the one spelling of a code used to hash and to compare:
-// upper case, spaces and dashes dropped, then the dash put back in the middle.
-// Anything that is not ten characters long keeps no dash, so it matches nothing.
-func normaliseCode(s string) string {
-	s = strings.ToUpper(s)
-	s = strings.NewReplacer(" ", "", "-", "").Replace(s)
-	if len(s) != recoveryLen {
-		return s
-	}
-	return s[:5] + "-" + s[5:]
-}
 
 // codeHash is sha256 of the user's id, a bar and the normalised code, so two
 // users who hold the same code (however unlikely) store different keys.
@@ -97,7 +59,7 @@ func (st *Store) ReplaceRecoveryCodes(ctx context.Context, userID string, codes 
 	}
 	now := ts(st.now())
 	for _, c := range codes {
-		it := recoveryKey(userID, codeHash(userID, normaliseCode(c)))
+		it := recoveryKey(userID, codeHash(userID, recoverycode.Normalise(c)))
 		it["createdAt"] = s(now)
 		ops = append(ops, types.TransactWriteItem{Put: &types.Put{TableName: aws.String(st.Table), Item: it}})
 	}
@@ -188,7 +150,7 @@ func (st *Store) DeleteFactorReset(ctx context.Context, userID string) error {
 
 // issueRecoveryCodes replaces the user's set with ten new codes and returns them.
 func (a *App) issueRecoveryCodes(ctx context.Context, userID string) ([]string, error) {
-	codes, err := newRecoveryCodes()
+	codes, err := recoverycode.New()
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +194,7 @@ func (a *App) recovery(w http.ResponseWriter, r *http.Request) error {
 	if u.LockedUntil != nil && now.Before(*u.LockedUntil) {
 		return a.refuseRecovery(w, r, x)
 	}
-	ok, err := a.Store.UseRecoveryCode(ctx, u.ID, normaliseCode(in.Code))
+	ok, err := a.Store.UseRecoveryCode(ctx, u.ID, recoverycode.Normalise(in.Code))
 	if err != nil {
 		return err
 	}

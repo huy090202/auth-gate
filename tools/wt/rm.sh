@@ -37,7 +37,7 @@ if [ -e "$root/$dir" ]; then
 fi
 
 if [ "$force" = 0 ]; then
-  git -C "$main" branch --merged "$BASE_BRANCH" --format='%(refname:short)' | grep -qx "$branch" ||
+  grep -qx "$branch" < <(git -C "$main" branch --merged "$BASE_BRANCH" --format='%(refname:short)') ||
     die "$branch is not merged into $BASE_BRANCH (use --force to discard it)"
 fi
 

@@ -11,8 +11,9 @@ import (
 type Factor string
 
 const (
-	FactorPIN      Factor = "pin"
-	FactorWebAuthn Factor = "webauthn"
+	FactorPIN          Factor = "pin"
+	FactorWebAuthn     Factor = "webauthn"
+	FactorRecoveryCode Factor = "recovery_code"
 )
 
 // Challenge statuses.

@@ -1,0 +1,47 @@
+info:
+  name: "Open a recovery code challenge"
+  type: http
+  seq: 4
+
+http:
+  method: POST
+  url: "{{baseUrl}}/api/challenges"
+  headers:
+    - name: Content-Type
+      value: "application/json"
+    - name: X-Internal-Access-Key
+      value: "{{clientKey}}"
+  body:
+    type: json
+    data: |-
+      { "subjectId": "{{subjectId}}", "purpose": "transfer", "factor": "recovery_code" }
+
+runtime:
+  scripts:
+    - type: after-response
+      code: |-
+        if (res.getStatus() === 201) bru.setVar("challengeId", res.getBody().challengeId);
+    - type: tests
+      code: |-
+        test("201 — challenge opened", function() {
+          expect(res.getStatus()).to.equal(201);
+        });
+
+        test("no publicKey for a recovery code challenge", function() {
+          expect(res.getBody().challengeId).to.be.a("string").and.not.empty;
+          expect(res.getBody().publicKey).to.be.undefined;
+        });
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
+  Opens a challenge for `purpose: transfer` with `factor: "recovery_code"`.
+  **Expected: 201 `{challengeId, expiresAt}`.** Captures `challengeId`.
+
+  A subject with no codes left is a 404 `factor_not_found`; a locked set is a 423.
+  Harmless on prd: it expires on its own.

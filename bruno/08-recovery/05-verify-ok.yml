@@ -1,0 +1,46 @@
+info:
+  name: "Verify a recovery code"
+  type: http
+  seq: 5
+
+http:
+  method: POST
+  url: "{{baseUrl}}/api/challenges/{{challengeId}}/verify"
+  headers:
+    - name: Content-Type
+      value: "application/json"
+    - name: X-Internal-Access-Key
+      value: "{{clientKey}}"
+  body:
+    type: json
+    data: |-
+      { "recoveryCode": "{{recoveryCode}}" }
+
+runtime:
+  scripts:
+    - type: tests
+      code: |-
+        test("200 — token issued", function() {
+          expect(res.getStatus()).to.equal(200);
+        });
+
+        test("factor is recovery_code, nine codes left", function() {
+          expect(res.getBody().factor).to.equal("recovery_code");
+          expect(res.getBody().token.split(".").length).to.equal(3);
+          expect(res.getBody().recoveryCodesLeft).to.equal(9);
+        });
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
+  Verifies the challenge with the first generated code. **Expected: 200
+  `{token, expiresAt, factor: "recovery_code", recoveryCodesLeft: 9}`.**
+
+  The code is spent. The token is an ordinary AuthGate token with
+  `amr: ["recovery_code"]`. Input is normalised first (upper case, spaces and dashes
+  dropped), so `abcde fghjk` matches `ABCDE-FGHJK`.

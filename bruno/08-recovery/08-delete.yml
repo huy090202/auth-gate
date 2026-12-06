@@ -1,0 +1,32 @@
+info:
+  name: "Delete recovery codes"
+  type: http
+  seq: 8
+
+http:
+  method: DELETE
+  url: "{{baseUrl}}/api/factors/recovery-codes/{{subjectId}}"
+  headers:
+    - name: X-Internal-Access-Key
+      value: "{{clientKey}}"
+
+runtime:
+  scripts:
+    - type: tests
+      code: |-
+        test("204 — deleted", function() {
+          expect(res.getStatus()).to.equal(204);
+        });
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
+  Removes the subject's remaining codes and their counter. **Expected: 204**, also
+  when there were none (idempotent).
+
+  > **On prd** the user loses their recovery codes.

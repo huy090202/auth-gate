@@ -96,7 +96,7 @@ for app in console portal; do
 
   run "$app" "replace $stack" stg --replace
   if [ "$rc" -eq 0 ] && [ "$(posts)" -eq 1 ] && [ "$(puts)" -eq 1 ] \
-    && grep 'ssm put-parameter' "$CALLS" | grep -q -e '--overwrite' \
+    && grep -q -e '--overwrite' <<<"$(grep 'ssm put-parameter' "$CALLS")" \
     && [ "$(jq -r .rpId "$BODY_COPY")" = "$host.authgatehq.com" ] \
     && [ "$(jq -r '.origins[0]' "$BODY_COPY")" = "https://$host.authgatehq.com" ] \
     && grep -q "disable the old client old-client-id in the Console" "$tmp/out" \
