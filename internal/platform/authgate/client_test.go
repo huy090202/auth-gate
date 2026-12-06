@@ -192,6 +192,7 @@ func TestOwnerCalls(t *testing.T) {
 		{"list", func() (json.RawMessage, error) { return c.ListClientsOwned(ctx, tid, "") }, "GET", "/api/clients", "owner=" + tid, ""},
 		{"list cursor", func() (json.RawMessage, error) { return c.ListClientsOwned(ctx, tid, "a b") }, "GET", "/api/clients", "cursor=a+b&owner=" + tid, ""},
 		{"get", func() (json.RawMessage, error) { return c.GetOwner(ctx, tid) }, "GET", "/api/owners/" + tid, "", ""},
+		{"batch", func() (json.RawMessage, error) { return c.GetOwners(ctx, []string{"a", "b"}) }, "GET", "/api/owners", "ids=a,b", ""},
 		{"quota", func() (json.RawMessage, error) { return c.SetClientQuota(ctx, tid, 7) }, "PATCH", "/api/owners/" + tid, "", `{"clientQuota":7}`},
 		{"suspend", func() (json.RawMessage, error) { return c.SuspendOwner(ctx, tid) }, "POST", "/api/owners/" + tid + "/suspend", "", `{}`},
 		{"unsuspend", func() (json.RawMessage, error) { return c.UnsuspendOwner(ctx, tid) }, "POST", "/api/owners/" + tid + "/unsuspend", "", `{}`},

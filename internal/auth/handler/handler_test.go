@@ -1032,3 +1032,50 @@ func TestDisabledClientStill401WithPrefetch(t *testing.T) {
 		t.Fatalf("goroutines: %d before, %d after 50 requests", before, after)
 	}
 }
+
+func TestGetOwnersBatch(t *testing.T) {
+	db, table := dynamotest.NewTable(t)
+	counted, n := dynamotest.Counting(t, db)
+	clients := &client.Service{Store: client.NewDynamoStore(counted, table), OwnerCacheTTL: time.Nanosecond}
+	h := handler.NewAdmin(&service.Service{Clients: clients}, adminKey)
+	a, b, missing := id.New(), id.New(), id.New()
+	for i, tid := range []string{a, b} {
+		if _, err := clients.SetQuota(context.Background(), tid, 7+i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n.Reset()
+	w := do(h, http.MethodGet, "/api/owners?ids="+b+","+missing+","+a, adminKey, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("batch: %d %s", w.Code, w.Body)
+	}
+	var got struct {
+		Owners []struct {
+			TenantID    string `json:"tenantId"`
+			ClientQuota int    `json:"clientQuota"`
+		} `json:"owners"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Owners) != 2 || got.Owners[0].TenantID != b || got.Owners[0].ClientQuota != 8 || got.Owners[1].TenantID != a || got.Owners[1].ClientQuota != 7 {
+		t.Fatalf("owners: %s", w.Body)
+	}
+	if n.Count("BatchGetItem") != 1 || n.Count("GetItem") != 0 {
+		t.Fatalf("calls: BatchGetItem=%d GetItem=%d", n.Count("BatchGetItem"), n.Count("GetItem"))
+	}
+
+	many := make([]string, 51)
+	for i := range many {
+		many[i] = id.New()
+	}
+	for name, path := range map[string]string{
+		"none": "/api/owners", "empty": "/api/owners?ids=", "bad": "/api/owners?ids=nope",
+		"51": "/api/owners?ids=" + strings.Join(many, ","), "one bad": "/api/owners?ids=" + a + ",nope",
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantError(t, do(h, http.MethodGet, path, adminKey, ""), http.StatusBadRequest, "invalid_id")
+		})
+	}
+	wantError(t, do(h, http.MethodGet, "/api/owners?ids="+a, "", ""), http.StatusUnauthorized, "unauthorized")
+}

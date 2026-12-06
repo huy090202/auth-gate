@@ -317,6 +317,12 @@ func (c *Client) GetOwner(ctx context.Context, tenantID string) (json.RawMessage
 	return c.admin(ctx, http.MethodGet, "/api/owners/"+seg(tenantID), nil)
 }
 
+// GetOwners returns the counters of up to 50 tenants in one call, as {"owners":[...]}.
+// A tenant with no owner item is left out of the answer.
+func (c *Client) GetOwners(ctx context.Context, tenantIDs []string) (json.RawMessage, error) {
+	return c.admin(ctx, http.MethodGet, "/api/owners?ids="+strings.Join(tenantIDs, ","), nil)
+}
+
 // SetClientQuota sets how many clients a tenant may own.
 func (c *Client) SetClientQuota(ctx context.Context, tenantID string, quota int) (json.RawMessage, error) {
 	return c.admin(ctx, http.MethodPatch, "/api/owners/"+seg(tenantID), map[string]int{"clientQuota": quota})

@@ -41,6 +41,9 @@ type Store interface {
 	DeleteClient(ctx context.Context, c Client, at time.Time, by DisabledBy) error
 	// GetOwner returns the tenant's counters; an unknown tenant gets the defaults.
 	GetOwner(ctx context.Context, tenantID string) (Owner, error)
+	// GetOwners returns the counters of the tenants that have an owner item, with
+	// one batched read. A tenant without an item is absent from the map.
+	GetOwners(ctx context.Context, tenantIDs []string) (map[string]Owner, error)
 	// SetQuota sets the tenant's client quota, creating its counters if needed.
 	SetQuota(ctx context.Context, tenantID string, quota int) error
 	// SetSuspended sets the tenant's suspendedAt to at, or clears it when at is nil.
@@ -265,23 +268,49 @@ func (s *dynamoStore) GetOwner(ctx context.Context, tenantID string) (Owner, err
 	if err != nil {
 		return Owner{}, fmt.Errorf("get owner: %w", err)
 	}
+	return ownerFromItem(tenantID, out.Item), nil
+}
+
+func (s *dynamoStore) GetOwners(ctx context.Context, tenantIDs []string) (map[string]Owner, error) {
+	keys := make([]map[string]types.AttributeValue, len(tenantIDs))
+	for i, t := range tenantIDs {
+		keys[i] = ownerMetaKey(t)
+	}
+	items, err := dynamo.BatchGet(ctx, s.c, s.table, keys, "")
+	if err != nil {
+		return nil, fmt.Errorf("get owners: %w", err)
+	}
+	owners := make(map[string]Owner, len(items))
+	for _, item := range items {
+		pk := getS(item, "pk")
+		if !strings.HasPrefix(pk, "OWNER#") {
+			continue
+		}
+		t := strings.TrimPrefix(pk, "OWNER#")
+		owners[t] = ownerFromItem(t, item)
+	}
+	return owners, nil
+}
+
+// ownerFromItem reads an owner item; a nil item is a tenant with the defaults.
+func ownerFromItem(tenantID string, item map[string]types.AttributeValue) Owner {
 	o := Owner{TenantID: tenantID, ClientQuota: DefaultClientQuota}
-	if out.Item == nil {
-		return o, nil
+	if item == nil {
+		return o
 	}
-	o.ClientCount = getN(out.Item, "clientCount")
-	if _, ok := out.Item["clientQuota"]; ok {
-		o.ClientQuota = getN(out.Item, "clientQuota")
+	o.ClientCount = getN(item, "clientCount")
+	if _, ok := item["clientQuota"]; ok {
+		o.ClientQuota = getN(item, "clientQuota")
 	}
-	if _, ok := out.Item["suspendedAt"]; ok {
+	if _, ok := item["suspendedAt"]; ok {
 		// Present but unreadable still means suspended.
-		t := getT(out.Item, "suspendedAt")
+		t := getT(item, "suspendedAt")
 		if t == nil {
 			t = &time.Time{}
 		}
 		o.SuspendedAt = t
 	}
-	return o, nil
+	return o
 }
 
 func (s *dynamoStore) SetQuota(ctx context.Context, tenantID string, quota int) error {

@@ -159,6 +159,7 @@ Resources:
                 - dynamodb:UpdateItem
                 - dynamodb:DeleteItem
                 - dynamodb:Query
+                - dynamodb:BatchGetItem
                 - dynamodb:BatchWriteItem
               Resource: !GetAtt Table.Arn
             - Effect: Allow

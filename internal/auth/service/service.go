@@ -605,6 +605,18 @@ func (s *Service) GetOwner(ctx context.Context, tenantID string) (client.Owner, 
 	return s.Clients.GetOwner(ctx, tenantID)
 }
 
+// GetOwners returns the counters of up to 50 tenants that have an owner item, in the
+// order given. A tenant id that is not a canonical ULID is id.ErrInvalid; a count
+// outside 1 to 50 is client.ErrInvalid.
+func (s *Service) GetOwners(ctx context.Context, ids []string) ([]client.Owner, error) {
+	for _, t := range ids {
+		if err := id.ValidateULID(t); err != nil {
+			return nil, err
+		}
+	}
+	return s.Clients.GetOwners(ctx, ids)
+}
+
 // SetQuota sets how many clients a tenant may own.
 func (s *Service) SetQuota(ctx context.Context, tenantID string, quota int) (client.Owner, error) {
 	if err := id.ValidateULID(tenantID); err != nil {

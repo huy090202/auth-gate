@@ -362,6 +362,35 @@ func (s *Service) GetOwner(ctx context.Context, tenantID string) (Owner, error) 
 	return s.Store.GetOwner(ctx, tenantID)
 }
 
+// maxOwnersBatch is the most tenants one batch read answers.
+const maxOwnersBatch = 50
+
+// GetOwners returns the counters of up to 50 tenants, in the order given. A tenant
+// that has no owner item is left out. Duplicate ids answer once.
+func (s *Service) GetOwners(ctx context.Context, ids []string) ([]Owner, error) {
+	if len(ids) < 1 || len(ids) > maxOwnersBatch {
+		return nil, fmt.Errorf("%w: ids must be 1 to %d", ErrInvalid, maxOwnersBatch)
+	}
+	for _, t := range ids {
+		if err := id.Validate(t); err != nil {
+			return nil, fmt.Errorf("%w: tenant id", ErrInvalid)
+		}
+	}
+	found, err := s.Store.GetOwners(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Owner, 0, len(found))
+	seen := make(map[string]bool, len(ids))
+	for _, t := range ids {
+		if o, ok := found[t]; ok && !seen[t] {
+			seen[t] = true
+			out = append(out, o)
+		}
+	}
+	return out, nil
+}
+
 // SetQuota sets how many clients a tenant may own, 0 to 1000. Lowering it below
 // the current count keeps the existing clients and refuses further creates; 0
 // freezes creation.
