@@ -13,8 +13,11 @@ unset AWS_ACCESS_KEY_ID
 cat >"$tmp/bin/aws" <<'STUB'
 #!/usr/bin/env bash
 echo " $*" >>"$CALLS"
+[ -z "${ADMIN_KEY:-}" ] || echo "aws saw ADMIN_KEY" >>"$CALLS"
 args=" $* "
 case "$args" in
+  *" lambda wait "*)
+    if [ "${WAIT_FAIL_FIRST:-}" = 1 ] && [ ! -e "$CALLS.waited" ]; then touch "$CALLS.waited"; exit 255; fi ;;&
   *" cloudformation describe-stacks "*) echo "https://example.invalid/" ;;
   *" ssm get-parameter "*) echo "sekret-admin" ;;
   *" lambda get-function-configuration "*) echo "${CURRENT_MEMORY:-256}" ;;
@@ -63,9 +66,26 @@ GO_EXIT=1 CURRENT_MEMORY=256 run "loadtest stg" --memory 1024
 mems="$(grep -o -- '--memory-size [0-9]*' "$CALLS" | tr '\n' ' ')"
 if [ "$rc" -ne 0 ] && [ "$mems" = "--memory-size 1024 --memory-size 256 " ]; then ok memory_restored_on_failure; else bad "memory_restored_on_failure ($mems)"; fi
 
+# Why: an interrupt mid-update leaves the update in progress; restore must wait before it updates.
+rm -f "$CALLS.waited"
+WAIT_FAIL_FIRST=1 run "loadtest stg" --memory 1024
+seq="$(grep -E 'lambda (wait|update-function-configuration)' "$CALLS" | sed -E 's/.*lambda (wait|update-function-configuration).*(--memory-size [0-9]+)?.*/\1/' | tr '\n' ' ')"
+upd="$(grep -o -- '--memory-size [0-9]*' "$CALLS" | tr '\n' ' ')"
+if [ "$rc" -ne 0 ] && [ "$seq" = "update-function-configuration wait wait update-function-configuration wait " ] \
+  && [ "$upd" = "--memory-size 1024 --memory-size 256 " ]; then ok restore_waits_first; else bad "restore_waits_first ($seq | $upd)"; fi
+rm -f "$CALLS.waited"
+
+# Why: only --i-know lifts the caps and only the stack's BaseUrl is the target.
+for f in "-max-rate 1000" "--max-rate=1000" "-base-url https://x.invalid" "-cleanup"; do
+  # shellcheck disable=SC2086
+  run "loadtest stg" --memory 1024 -- $f
+  if [ "$rc" -ne 0 ] && ! grep -q "update-function-configuration" "$CALLS" && ! grep -q "^go " "$CALLS"; then ok "rejects $f"; else bad "accepted $f"; fi
+done
+
 # Why: the admin key must reach only the child process.
 run "loadtest stg"
-if [ "$rc" -eq 0 ] && ! grep -q "sekret-admin" <<<"$out" && grep -q "go ADMIN_KEY set" "$CALLS"; then ok key_never_printed; else bad key_never_printed; fi
+if [ "$rc" -eq 0 ] && ! grep -q "sekret-admin" <<<"$out" && grep -q "go ADMIN_KEY set" "$CALLS" \
+  && ! grep -q "aws saw ADMIN_KEY" "$CALLS"; then ok key_never_printed; else bad key_never_printed; fi
 
 # Why: the guard rails are the default; only --i-know lifts them.
 run "loadtest stg" --i-know

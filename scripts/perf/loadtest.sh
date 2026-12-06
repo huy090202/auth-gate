@@ -26,6 +26,15 @@ while [ $# -gt 0 ]; do
     *) die "unknown argument: $1" ;;
   esac
 done
+# Only --i-know lifts the caps, and the target is the stage's own BaseUrl.
+for a in "${extra[@]}"; do
+  case "$a" in
+    -max-rate | -max-rate=* | --max-rate | --max-rate=* | -max-step | -max-step=* | --max-step | --max-step=* \
+      | -max-requests | -max-requests=* | --max-requests | --max-requests=* | -base-url | -base-url=* | --base-url | --base-url=* \
+      | -out | -out=* | --out | --out=* | -cleanup | -cleanup=* | --cleanup | --cleanup=*)
+      die "flag ${a%%=*} is set by this script; use --i-know to lift the caps" ;;
+  esac
+done
 if [ -n "$memory" ]; then
   [[ "$memory" =~ ^[0-9]+(,[0-9]+)*$ ]] || die "--memory takes a comma-separated list of sizes in MB"
 fi
@@ -76,9 +85,9 @@ base_url="$(output BaseUrl)"
 [ -n "$base_url" ] && [ "$base_url" != "None" ] || die "stack $STACK has no BaseUrl output; run 03-deploy.sh"
 base_url="${base_url%/}"
 
-ADMIN_KEY="$(aws ssm get-parameter --region "$REGION" --name "$PARAM_PREFIX/admin-key" \
+admin_key="$(aws ssm get-parameter --region "$REGION" --name "$PARAM_PREFIX/admin-key" \
   --with-decryption --query Parameter.Value --output text)"
-[ -n "$ADMIN_KEY" ] || die "$PARAM_PREFIX/admin-key is empty"
+[ -n "$admin_key" ] || die "$PARAM_PREFIX/admin-key is empty"
 
 fn="auth-gate-$STAGE-verify"
 cat <<TXT
@@ -106,11 +115,19 @@ caps=()
 original=""
 restore() {
   local rc=$?
-  trap - EXIT INT TERM
+  # Restore runs once and must not be cut short by a second Ctrl-C.
+  trap - EXIT
+  trap '' INT TERM
   if [ -n "$original" ]; then
-    echo "Restoring $fn to ${original} MB"
-    aws lambda update-function-configuration --region "$REGION" --function-name "$fn" --memory-size "$original" >/dev/null || rc=1
-    aws lambda wait function-updated-v2 --region "$REGION" --function-name "$fn" || rc=1
+    echo "Restoring $fn to $original MB"
+    # An interrupted update can still be in progress, and Lambda refuses a second one until it ends.
+    if ! { aws lambda wait function-updated-v2 --region "$REGION" --function-name "$fn" \
+      && aws lambda update-function-configuration --region "$REGION" --function-name "$fn" --memory-size "$original" >/dev/null \
+      && aws lambda wait function-updated-v2 --region "$REGION" --function-name "$fn"; }; then
+      echo "ERROR: could not restore $fn. Fix it by hand NOW:" >&2
+      echo "  aws lambda update-function-configuration --region $REGION --function-name $fn --memory-size $original" >&2
+      rc=1
+    fi
   fi
   exit "$rc"
 }
@@ -151,14 +168,13 @@ server_side() {
 run_one() {
   local label="$1" start end
   start="$(date +%s)"
-  go run ./cmd/loadtest -base-url "$base_url" -out "$scratch/loadtest-$label.json" "${caps[@]}" "${extra[@]}"
+  ADMIN_KEY="$admin_key" go run ./cmd/loadtest -base-url "$base_url" -out "$scratch/loadtest-$label.json" "${caps[@]}" "${extra[@]}"
   end="$(date +%s)"
   sleep "${LOGS_SETTLE_SECONDS:-20}" # CloudWatch Logs ingestion lags the run
   echo "== $label =="
   server_side "$start" "$((end + 60))"
 }
 
-export ADMIN_KEY
 if [ -z "$memory" ]; then
   run_one current
 else
