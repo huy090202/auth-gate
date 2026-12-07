@@ -295,23 +295,30 @@ The full commands go in a runbook, `docs/runbooks/rollout-prod.md`.
    - `00-ci-role.sh prod` creates `ci-auth-gate-deploy-prod`.
    - Create the GitHub Environment `prod`, limited to `main`.
 2. **Move stg:**
+   - Add the Turnstile hostnames (`portal-stg.` and `portal.`).
+   - Add the `-stg` DNS records. They point at the existing stg distributions, so they go in
+     before the merge: the merge deploy's smokes then resolve the new names at once, and no
+     resolver caches a "no such name" answer.
    - Merge. CI deploys stg on the `-stg` hosts.
-   - Add the `-stg` DNS records.
-   - Run `register-client --replace` for the Console and Portal on stg.
-   - Add the Turnstile hostnames.
+   - Run `register-client --replace` for the Portal, then the Console, on stg, redeploying each with
+     the new client id.
    - Redeploy auth-app's demo with `AUTHGATE_BASE_URL=https://api-stg.authgatehq.com`.
 
    Stg and the demo are down for a short time in this step. Each name can sit on only one
    distribution, so stg must release the prod names before prod can take them.
-3. **First prod deploy (admin profile):**
-   - `01-ssm.sh`, then the domain, certificate and alarm-email parameters.
+3. **First prod deploy (admin profile).** The order is fixed by what each line needs:
+   - `01-ssm.sh`, then the domain, certificate and alarm-email parameters, and the Portal's operator
+     key.
    - `03-deploy.sh`.
-   - Register the Console and Portal clients.
-   - Create `smoke-prod`, with its subject and SSM key.
-   - Deploy Portal and Console (two passes, as on stg).
-   - Add the prod DNS records.
+   - Point the `api` DNS record at prod. `05-smoke-prod-setup.sh` calls `https://api.authgatehq.com`.
+   - Create `smoke-prod`, with its subject and SSM key, then run the prod smoke. Its first call
+     makes verify run, which creates the log group `/aws/lambda/auth-gate-prod-verify`.
+   - Deploy Portal, register its client, deploy it again; then the same for the Console (two passes,
+     as on stg). Point the `portal` and `admin` DNS records at prod.
    - Create the owner's Console admin with `create-admin`.
-   - Deploy `auth-gate-ops-prod`.
+   - Deploy `auth-gate-ops-prod`. Its metric filters need verify's log group, so it comes after the
+     prod smoke; and the workflow's preflight requires it, so it comes before the first
+     `deploy-prod.yml` run.
 4. Confirm the SNS subscription email at `support@authgatehq.com`.
 5. Run the restore rehearsal (§6).
 6. Run `deploy-prod.yml` once on a good `SHA`, to prove the workflow end to end.
