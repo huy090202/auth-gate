@@ -250,6 +250,11 @@ scripts/setup-and-deploy/04-smoke.sh
 
 Expect `smoke ok`. `AUTHGATE_CLIENT_ID` stays unset: the stack keeps its client id.
 
+**Every stg deploy of the auth-app demo must set `AUTHGATE_BASE_URL=https://api-stg.authgatehq.com`,
+not only this one.** auth-app's default is `https://api.$DOMAIN`, which is now prod: a stg demo
+deployed without the variable would verify tokens against prod. Changing that default is a
+follow-up in the auth-app repository.
+
 **2f. Stg is back.** Run the whole stg deploy once more from `main`, to prove CI is green on the
 new names. Open the `ci` push run of 2c in the Actions tab. If its `deploy` job failed, fix the cause
 and **re-run that run** (Re-run all jobs): the prod gate trusts only the `ci.yml` push run of the

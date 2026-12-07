@@ -424,6 +424,10 @@ and PIN in SSM (`/credo/auth-gate/prod/smoke-key` and `smoke-pin`). `04-smoke.sh
 then runs one PIN round trip and checks the token against the JWKS. The Portal's and the Console's
 smokes only read.
 
+**The auth-app demo is stg only.** Every stg deploy of auth-app's demo must set
+`AUTHGATE_BASE_URL=https://api-stg.<domain>`. auth-app's default is `https://api.$DOMAIN`, which is now
+prod; changing that default is a follow-up in the auth-app repository.
+
 **Scripts that refuse prod.** `06-prune-clients.sh`, `07-prune-factors.sh`, `08-reset-data.sh`,
 `scripts/perf/loadtest.sh` and `scripts/perf/raise-app-limits.sh` exit with an error before any AWS
 call when `STAGE=prod`. `99-purge.sh`, `scripts/console/purge.sh` and `scripts/portal/purge.sh` run on
