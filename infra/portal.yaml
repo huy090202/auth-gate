@@ -116,8 +116,8 @@ Resources:
       # each, which keeps the first-factor lease's write inside it.
       Timeout: 24
       ReservedConcurrentExecutions: !If [HasReservedConcurrency, !Ref ReservedConcurrency, !Ref AWS::NoValue]
-      # No reserved concurrency: the account quota is small and a fixed reservation is a
-      # cost of its own. The per-IP and per-account limiters are the guard.
+      # Reserved on prod only (reserved_concurrency in scripts/domain/lib.sh); other stages
+      # reserve none. The per-IP and per-account limiters are the guard either way.
       FunctionUrlConfig:
         AuthType: NONE
       # The ceiling on this role: a right added below must also be in

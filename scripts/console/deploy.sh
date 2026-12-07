@@ -85,11 +85,12 @@ params+=("WebAclArn=${web_acl_arn:-none}")
 # CONSOLE_RESERVED_CONCURRENCY (0 reserves none) wins on any stage; otherwise prod reserves its
 # own value (reserved_concurrency in scripts/domain/lib.sh). Neither set: a create gets the
 # template default 0 and an update keeps the previous value.
+reserved="$(reserved_concurrency console)" || exit 1
 if [[ -n "${CONSOLE_RESERVED_CONCURRENCY:-}" ]]; then
   [[ "$CONSOLE_RESERVED_CONCURRENCY" =~ ^[0-9]+$ ]] || die "CONSOLE_RESERVED_CONCURRENCY must be a whole number"
   params+=("ReservedConcurrency=$CONSOLE_RESERVED_CONCURRENCY")
-elif [[ -n "$(reserved_concurrency console)" ]]; then
-  params+=("ReservedConcurrency=$(reserved_concurrency console)")
+elif [[ -n "$reserved" ]]; then
+  params+=("ReservedConcurrency=$reserved")
 fi
 # The SAM bucket is shared by every project in the account; the deployer may write only
 # under auth-gate-* in it (infra/deployer-policy.json).
