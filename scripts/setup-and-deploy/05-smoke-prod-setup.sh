@@ -104,7 +104,7 @@ pin="$(gen_pin)"
 jq -n --arg name "$NAME" --arg rp "$DOMAIN" --arg origin "$origin" \
   '{name: $name, rpId: $rp, origins: [$origin]}' >"$tmp/client-body"
 status="$(call POST "$api/api/clients" "$tmp/admin-headers" "$tmp/client-body" "$tmp/client-resp")" || die "POST $api/api/clients: network error"
-[ "$status" = 201 ] || die "POST $api/api/clients -> $status $(jq -r '.error // empty' "$tmp/client-resp" 2>/dev/null || true)"
+[ "$status" = 201 ] || die "POST $api/api/clients -> $status"
 jq -e '.clientId and .accessKey' "$tmp/client-resp" >/dev/null || die "unexpected response from auth-gate"
 
 # Store the key first: auth-gate shows it once.

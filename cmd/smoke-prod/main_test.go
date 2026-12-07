@@ -27,6 +27,8 @@ const (
 type fake struct {
 	iss, sub, purpose string // token claims; iss "" means the server's own URL
 	verifyStatus      int    // 0 means 200
+	noToken           bool   // verify answers 200 with no token
+	foreignSigner     bool   // the token is signed by a key the JWKS does not serve
 	srv               *httptest.Server
 }
 
@@ -64,12 +66,25 @@ func newFake(t *testing.T, f *fake) *httptest.Server {
 			_, _ = w.Write([]byte(`{"error":"verification_failed"}`))
 			return
 		}
+		if f.noToken {
+			_, _ = w.Write([]byte(`{"factor":"pin"}`))
+			return
+		}
+		signWith := token.Signer(signer)
+		if f.foreignSigner {
+			// Same kid, different key: only the signature check can tell.
+			other, err := token.NewLocalSigner("k1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			signWith = other
+		}
 		iss := f.iss
 		if iss == "" {
 			iss = f.srv.URL
 		}
 		now := time.Now()
-		tok, err := token.Issue(r.Context(), signer, token.Claims{
+		tok, err := token.Issue(r.Context(), signWith, token.Claims{
 			Issuer: iss, Subject: f.sub, Audience: "client-id-1", Purpose: f.purpose, JTI: testChallID,
 			AMR: []string{"pin"}, IssuedAt: now, ExpiresAt: now.Add(5 * time.Minute),
 		})
@@ -120,4 +135,35 @@ func TestRunVerifyRefused(t *testing.T) {
 	if strings.Contains(err.Error(), testKey) || strings.Contains(err.Error(), testPIN) {
 		t.Fatalf("error leaks the key or the PIN: %v", err)
 	}
+}
+
+// assertRefused checks that run failed and that the error leaks neither the key nor the PIN.
+func assertRefused(t *testing.T, f *fake, want string) {
+	t.Helper()
+	srv := newFake(t, f)
+	err := run(context.Background(), srv.URL, testKey, testSubject, testPIN, srv.Client())
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %v, want it to mention %q", err, want)
+	}
+	if strings.Contains(err.Error(), testKey) || strings.Contains(err.Error(), testPIN) {
+		t.Fatalf("error leaks the key or the PIN: %v", err)
+	}
+}
+
+// Why: a 200 without a token must not pass as a round trip on the live table.
+func TestRunNoToken(t *testing.T) {
+	assertRefused(t, &fake{sub: testSubject, purpose: purpose, noToken: true}, "no token")
+}
+
+// Why: a token not signed by a key in the published JWKS proves nothing about prod's signer.
+func TestRunForeignSignature(t *testing.T) {
+	assertRefused(t, &fake{sub: testSubject, purpose: purpose, foreignSigner: true}, "token:")
+}
+
+// Why: a token for another purpose would authorise a different action than the smoke asked for.
+func TestRunWrongPurpose(t *testing.T) {
+	assertRefused(t, &fake{sub: testSubject, purpose: "transfer"}, "token:")
 }
