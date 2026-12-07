@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
-# Create the GitHub OIDC identity provider (if the account has none) and the role
-# ci-auth-gate-deploy that GitHub Actions assumes to deploy stg from main. The trust policy
-# is infra/ci-trust.json; the role carries the managed policies auth-gate-deployer-policy and
-# auth-gate-deployer-edge-policy that 00-deployer.sh made. The role name does not match auth-gate-*, so the deployer
-# policies cannot change it. Rerunnable: an existing provider is used unchanged, an existing role gets its
-# trust policy replaced by the file's.
-# Run with an admin profile: ADMIN_PROFILE=default ./00-ci-role.sh
+# Create the GitHub OIDC identity provider (if the account has none) and the role that GitHub
+# Actions assumes to deploy. STAGE picks the role (default stg):
+#   stg  -> ci-auth-gate-deploy, trusted from main (infra/ci-trust.json), carrying
+#           auth-gate-deployer-policy and auth-gate-deployer-edge-policy;
+#   prod -> ci-auth-gate-deploy-prod, trusted only from the prod environment
+#           (infra/ci-trust-prod.json), carrying the three -prod policies.
+# 00-deployer.sh made the policies. The role names do not match auth-gate-*, so the deployer
+# policies cannot change them. Rerunnable: an existing provider is used unchanged, an existing
+# role gets its trust policy replaced by the file's, and any attached policy off the stage's list
+# is detached.
+# Run with an admin profile: ADMIN_PROFILE=default STAGE=prod ./00-ci-role.sh
 set -euo pipefail
 # shellcheck source=../setup-and-deploy/lib.sh
 # shellcheck source-path=SCRIPTDIR
@@ -15,8 +19,21 @@ command -v jq >/dev/null || die "jq is required"
 
 admin=(--profile "${ADMIN_PROFILE:-default}" --region "$REGION")
 account_expected=826113468815
-role_name=ci-auth-gate-deploy
-trust_file="$ROOT/infra/ci-trust.json"
+case "$STAGE" in
+  stg)
+    role_name=ci-auth-gate-deploy
+    trust_file="$ROOT/infra/ci-trust.json"
+    policy_names=(auth-gate-deployer-policy auth-gate-deployer-edge-policy)
+    role_description="GitHub Actions deploy of auth-gate stg from main"
+    ;;
+  prod)
+    role_name=ci-auth-gate-deploy-prod
+    trust_file="$ROOT/infra/ci-trust-prod.json"
+    policy_names=(auth-gate-deployer-policy-prod auth-gate-deployer-edge-policy-prod auth-gate-ops-policy-prod)
+    role_description="GitHub Actions deploy of auth-gate prod from the prod environment"
+    ;;
+  *) die "STAGE is '$STAGE', expected stg or prod" ;;
+esac
 
 err="$(mktemp)"
 trap 'rm -f "$err"' EXIT
@@ -27,7 +44,7 @@ account="$(aws sts get-caller-identity "${admin[@]}" --query Account --output te
   die "account is $account, expected $account_expected (infra/ci-trust.json and the policy name that account)"
 
 policy_arns=()
-for policy_name in auth-gate-deployer-policy auth-gate-deployer-edge-policy; do
+for policy_name in "${policy_names[@]}"; do
   policy_arn="arn:aws:iam::$account:policy/$policy_name"
   aws iam get-policy "${admin[@]}" --policy-arn "$policy_arn" >/dev/null 2>"$err" || {
     cat "$err" >&2
@@ -64,7 +81,7 @@ elif grep -q NoSuchEntity "$err"; then
   aws iam create-role "${admin[@]}" --role-name "$role_name" \
     --assume-role-policy-document "file://$trust_file" \
     --max-session-duration 3600 \
-    --description "GitHub Actions deploy of auth-gate stg from main" >/dev/null
+    --description "$role_description" >/dev/null
   echo "role created: $role_name"
 else
   cat "$err" >&2
@@ -73,6 +90,17 @@ fi
 
 for policy_arn in "${policy_arns[@]}"; do
   aws iam attach-role-policy "${admin[@]}" --role-name "$role_name" --policy-arn "$policy_arn"
+done
+# Detach what an earlier run left on the role and this stage no longer lists.
+for attached_arn in $(aws iam list-attached-role-policies "${admin[@]}" --role-name "$role_name" \
+  --query 'AttachedPolicies[].PolicyArn' --output text); do
+  case " ${policy_arns[*]} " in
+    *" $attached_arn "*) ;;
+    *)
+      aws iam detach-role-policy "${admin[@]}" --role-name "$role_name" --policy-arn "$attached_arn"
+      echo "detached: $attached_arn"
+      ;;
+  esac
 done
 echo "role arn: arn:aws:iam::$account:role/$role_name"
 echo "attached policies: $(aws iam list-attached-role-policies "${admin[@]}" --role-name "$role_name" \
