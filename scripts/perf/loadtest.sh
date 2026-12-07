@@ -89,6 +89,22 @@ admin_key="$(aws ssm get-parameter --region "$REGION" --name "$PARAM_PREFIX/admi
   --with-decryption --query Parameter.Value --output text)"
 [ -n "$admin_key" ] || die "$PARAM_PREFIX/admin-key is empty"
 
+# The server-side windows below come from this machine's clock. A clock that is off (WSL drifts
+# after a sleep) moves each window onto the neighbouring memory value's requests, so refuse more
+# than 5 s of skew against the server's Date header. A response served from CloudFront's cache
+# carries the origin's Date, so its Age is added back.
+headers="$(curl -sS -o /dev/null -D - --max-time 15 "$base_url/.well-known/jwks.json" | tr -d '\r')" || headers=""
+server_date="$(sed -n 's/^[Dd]ate: //p' <<<"$headers" | head -n 1)"
+age="$(sed -n 's/^[Aa]ge: //p' <<<"$headers" | head -n 1)"
+[ -n "$server_date" ] || die "cannot read the server time from $base_url; check the network and run again"
+server_now="$(date -u -d "$server_date" +%s 2>/dev/null)" || die "cannot read the server's Date header '$server_date'"
+[[ "$age" =~ ^[0-9]+$ ]] || age=0
+skew=$(($(date -u +%s) - server_now - age))
+if [ "${skew#-}" -gt 5 ]; then
+  if [ "$skew" -lt 0 ]; then way="behind"; else way="ahead of"; fi
+  die "this machine's clock is ${skew#-} s $way the server; fix it (on WSL: wsl --shutdown) and run again"
+fi
+
 fn="auth-gate-$STAGE-verify"
 cat <<TXT
 Plan for stage $STAGE ($base_url):
@@ -132,9 +148,10 @@ restore() {
   exit "$rc"
 }
 
-# Logs Insights over one window; prints the result rows as field/value pairs.
+# Logs Insights over one window; prints the result rows as field/value pairs, or with "rows" as
+# the fourth argument one line per result row.
 insights() {
-  local start="$1" end="$2" query="$3" id status
+  local start="$1" end="$2" query="$3" shape="${4:-pairs}" id status
   id="$(aws logs start-query --region "$REGION" --log-group-name "/aws/lambda/$fn" \
     --start-time "$start" --end-time "$end" --query-string "$query" --query queryId --output text)"
   for _ in $(seq 1 60); do
@@ -142,8 +159,13 @@ insights() {
     case "$status" in Complete) break ;; Failed | Cancelled | Timeout) echo "  query $status"; return 0 ;; esac
     sleep 2
   done
-  aws logs get-query-results --region "$REGION" --query-id "$id" \
-    --query 'results[][].[field,value]' --output text | sed 's/^/  /'
+  if [ "$shape" = rows ]; then
+    aws logs get-query-results --region "$REGION" --query-id "$id" \
+      --query "results[*][*].join('=',[field,value])" --output text | sed 's/^/  /'
+  else
+    aws logs get-query-results --region "$REGION" --query-id "$id" \
+      --query 'results[][].[field,value]' --output text | sed 's/^/  /'
+  fi
 }
 
 metric() {
@@ -161,6 +183,9 @@ server_side() {
   insights "$start" "$end" 'filter @type="REPORT" | stats pct(@duration,50) as p50, pct(@duration,95) as p95, pct(@duration,99) as p99, count(@initDuration) as coldStarts'
   echo "Server-side, access line by route:"
   insights "$start" "$end" 'filter ispresent(route) | stats pct(ms,50), pct(ms,95), pct(ms,99), count(*) by route'
+  # The window holds every rate of the pass; per minute, n / 60 tells which rate a row belongs to.
+  echo "Server-side, verify route by minute (UTC; n / 60 is the rate):"
+  insights "$start" "$end" 'filter route="POST /api/challenges/{challengeId}/verify" | stats count(*) as n, pct(ms,50) as p50, pct(ms,99) as p99, max(ms) as max by bin(1m) as minute | sort minute asc' rows
   metric ConcurrentExecutions Maximum "$start" "$end" "$window"
   metric Throttles Sum "$start" "$end" "$window"
 }

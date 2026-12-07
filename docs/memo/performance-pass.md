@@ -7,6 +7,10 @@ The pass made the verify path shorter by overlapping reads and writes, reading i
 an open-model load test. The commands and the numbers are in the
 [performance reference](../reference/performance.md).
 
+The stg run on 2026-12-07 met the target. At 1024 MB and 10 verifications a second, the verify p99
+measured on the server was about 0.5 s, with no 5xx. The PIN check (argon2id) is still most of that
+time, and the memory size is what moved it. The three trade-offs below stay closed.
+
 ## Why there is no new index
 
 Every hot read is a key read: the client by its key hash, the bucket by `RL#<clientId>`, a subject's

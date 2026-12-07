@@ -36,7 +36,17 @@ echo "go $*" >>"$CALLS"
 [ -z "${ADMIN_KEY:-}" ] || echo "go ADMIN_KEY set" >>"$CALLS"
 exit "${GO_EXIT:-0}"
 STUB
-chmod +x "$tmp/bin/aws" "$tmp/bin/go"
+# The server's clock is this machine's plus SKEW seconds; AGE adds a CloudFront Age header.
+cat >"$tmp/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+echo "curl $*" >>"$CALLS"
+[ "${CURL_FAIL:-}" != 1 ] || exit 6
+now=$(($(date -u +%s) + ${SKEW:-0}))
+printf 'HTTP/2 200\r\ndate: %s\r\n' "$(date -u -d "@$now" '+%a, %d %b %Y %H:%M:%S GMT')"
+[ -z "${AGE:-}" ] || printf 'age: %s\r\n' "$AGE"
+printf '\r\n'
+STUB
+chmod +x "$tmp/bin/aws" "$tmp/bin/go" "$tmp/bin/curl"
 export PATH="$tmp/bin:$PATH"
 
 fail=0
@@ -92,6 +102,24 @@ run "loadtest stg" --i-know
 if grep -q -- "-max-rate 1000" "$CALLS"; then ok i_know_lifts_caps; else bad i_know_lifts_caps; fi
 run "loadtest stg"
 if ! grep -q -- "-max-rate" "$CALLS"; then ok caps_default; else bad caps_default; fi
+
+# Why: the windows use this machine's clock; on 2026-12-07 a clock 1 min behind put the 256 MB
+# pass's tail into the 1024 MB numbers. A skewed clock must stop the run before it asks or spends.
+SKEW=60 run "loadtest stg" --memory 1024
+if [ "$rc" -ne 0 ] && grep -q "s behind the server" <<<"$out" && ! grep -q 'Type "loadtest' <<<"$out" \
+  && ! grep -q "update-function-configuration" "$CALLS" && ! grep -q "^go " "$CALLS"; then ok clock_skew_refused; else bad clock_skew_refused; fi
+
+# Why: a response from CloudFront's cache carries an old Date; its Age is not skew.
+SKEW=-120 AGE=120 run "loadtest stg"
+if [ "$rc" -eq 0 ] && grep -q "^go " "$CALLS"; then ok cached_date_uses_age; else bad cached_date_uses_age; fi
+
+# Why: without the server's time the windows cannot be trusted.
+CURL_FAIL=1 run "loadtest stg"
+if [ "$rc" -ne 0 ] && grep -q "cannot read the server time" <<<"$out" && ! grep -q "^go " "$CALLS"; then ok no_server_time_refused; else bad no_server_time_refused; fi
+
+# Why: the whole-pass numbers mix every rate; the target is read per minute at one rate.
+run "loadtest stg"
+if grep -q "verify route by minute" <<<"$out" && grep -q "bin(1m)" "$CALLS"; then ok per_minute_printed; else bad per_minute_printed; fi
 
 # Why: the owner must see the planned count before paying: 5x180 + 10x180 + 20x180 = 6300 verifications.
 run "nope" -- -ramp
