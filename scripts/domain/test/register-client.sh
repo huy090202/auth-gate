@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hermetic test for `register-client.sh stg [--replace]` of the Console and the Portal: stub
+# Hermetic test for `register-client.sh stg|prod [--replace]` of the Console and the Portal: stub
 # `aws` and `curl` first in PATH, scripts copied into a scratch tree. Nothing reaches AWS, and
 # ~/.aws is never read. Calls are recorded; secrets must never appear in any argv.
 set -euo pipefail
@@ -30,9 +30,9 @@ case "$args" in
   *" sts "*) echo '{}' ;;
   *" ssm get-parameter "*)
     case "$args" in
-      *"/credo/auth-gate/stg/domain "*) [ "$DOMAINSET" = 1 ] && echo authgatehq.com || notfound ;;
-      *"/credo/auth-gate/stg/certificate-arn "*) echo arn:aws:acm:us-east-1:111122223333:certificate/abc ;;
-      *"/credo/auth-gate/stg/admin-key "*) echo "$ADMIN_SECRET" ;;
+      *"/credo/auth-gate/"*"/domain "*) [ "$DOMAINSET" = 1 ] && echo authgatehq.com || notfound ;;
+      *"/credo/auth-gate/"*"/certificate-arn "*) echo arn:aws:acm:us-east-1:111122223333:certificate/abc ;;
+      *"/credo/auth-gate/"*"/admin-key "*) echo "$ADMIN_SECRET" ;;
       *authgate-client-key*) [ "$STORED" = 1 ] && echo '{}' || notfound ;;
       *) echo "stub: unexpected parameter: $args" >&2; exit 255 ;;
     esac ;;
@@ -40,7 +40,7 @@ case "$args" in
   *" ssm put-parameter "*) ;;
   *" cloudformation describe-stacks "*)
     case "$args" in
-      *"--stack-name auth-gate-stg "*) echo "https://api.example" ;;
+      *"--stack-name auth-gate-stg "* | *"--stack-name auth-gate-prod "*) echo "https://api.example" ;;
       *AuthGateClientId*) echo "old-client-id" ;;
       *) echo "https://$HOST" ;;
     esac ;;
@@ -150,6 +150,18 @@ for app in console portal; do
   if [ "$rc" -eq 2 ] && [ "$(posts)" -eq 0 ]; then
     ok "$app: local --replace is a usage error (exit 2)"
   else nok "$app: local --replace (rc=$rc)"; fi
+
+  # Why: the prod rollout registers both apps on prod. Before, the target was fixed to stg, so
+  # `register-client.sh prod` was a usage error and the runbook had no command that worked.
+  export STORED=0 DOMAINSET=1 HOST="$host.authgatehq.com"
+  run "$app" "" prod
+  if [ "$rc" -eq 0 ] && [ "$(posts)" -eq 1 ] \
+    && [ "$(jq -r .rpId "$BODY_COPY")" = "$host.authgatehq.com" ] \
+    && grep -q "/credo/auth-gate-$app/prod/authgate-client-key" "$tmp/out" \
+    && grep -q "/credo/auth-gate/prod/admin-key" "$CALLS" \
+    && ! grep -q "/credo/auth-gate/stg/" "$CALLS"; then
+    ok "$app: prod registers on the bare host, reads prod's admin key, writes prod's SSM path"
+  else nok "$app: prod target (rc=$rc)"; cat "$CALLS" "$tmp/out"; fi
 done
 
 exit "$fail"

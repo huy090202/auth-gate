@@ -2,7 +2,7 @@
 # Register the Console as a client of auth-gate: POST /api/clients with the admin key.
 #   local: rpId localhost, origin http://localhost:5173; writes .env.console
 #          (AUTHGATE_CLIENT_ID, CLIENT_KEY, ADMIN_KEY).
-#   stg:   rpId and origin from the stack's BaseUrl; writes the key to SSM
+#   stg, prod: rpId and origin from the stack's BaseUrl; writes the key to SSM
 #          (SecureString) and prints the client id for deploy.
 # The admin key is read from SSM (stg) or is dev-admin (local). The client key is
 # shown once by auth-gate, so this refuses to overwrite a key that is already stored.
@@ -10,18 +10,18 @@
 #          registers a NEW client and overwrites the stored key, after a typed confirmation read
 #          from stdin. With a domain configured the stack's BaseUrl must already be on it.
 set -euo pipefail
-usage() { echo "usage: $0 stg [--replace] | local" >&2; exit 2; }
+usage() { echo "usage: $0 stg|prod [--replace] | local" >&2; exit 2; }
 target="${1:-}"
 replace=0
 case "$target" in
   local) [[ $# -eq 1 ]] || usage; STAGE=local ;;
-  stg)
+  stg | prod)
     case "${2:-}" in
       "") [[ $# -eq 1 ]] || usage ;;
       --replace) [[ $# -eq 2 ]] || usage; replace=1 ;;
       *) usage ;;
     esac
-    STAGE=stg ;;
+    STAGE="$target" ;;
   *) usage ;;
 esac
 export STAGE
