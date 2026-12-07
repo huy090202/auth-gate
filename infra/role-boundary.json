@@ -9,7 +9,13 @@
         "logs:CreateLogStream",
         "logs:PutLogEvents"
       ],
-      "Resource": "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-*"
+      "Resource": [
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-${STAGE}-*",
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-console-${STAGE}",
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-console-${STAGE}:*",
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-portal-${STAGE}",
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-portal-${STAGE}:*"
+      ]
     },
     {
       "Sid": "TableData",
@@ -24,16 +30,20 @@
         "dynamodb:BatchWriteItem",
         "dynamodb:ConditionCheckItem"
       ],
-      "Resource": "arn:aws:dynamodb:ap-southeast-1:826113468815:table/auth-gate-*"
+      "Resource": [
+        "arn:aws:dynamodb:ap-southeast-1:826113468815:table/auth-gate-${STAGE}",
+        "arn:aws:dynamodb:ap-southeast-1:826113468815:table/auth-gate-console-${STAGE}",
+        "arn:aws:dynamodb:ap-southeast-1:826113468815:table/auth-gate-portal-${STAGE}"
+      ]
     },
     {
       "Sid": "ReadParameters",
       "Effect": "Allow",
       "Action": "ssm:GetParameter",
       "Resource": [
-        "arn:aws:ssm:ap-southeast-1:826113468815:parameter/credo/auth-gate/*",
-        "arn:aws:ssm:ap-southeast-1:826113468815:parameter/credo/auth-gate-console/*",
-        "arn:aws:ssm:ap-southeast-1:826113468815:parameter/credo/auth-gate-portal/*"
+        "arn:aws:ssm:ap-southeast-1:826113468815:parameter/credo/auth-gate/${STAGE}/*",
+        "arn:aws:ssm:ap-southeast-1:826113468815:parameter/credo/auth-gate-console/${STAGE}/*",
+        "arn:aws:ssm:ap-southeast-1:826113468815:parameter/credo/auth-gate-portal/${STAGE}/*"
       ]
     },
     {
@@ -51,10 +61,10 @@
         "s3:DeleteObject"
       ],
       "Resource": [
-        "arn:aws:s3:::auth-gate-portal-*/avatars/*",
-        "arn:aws:s3:::auth-gate-portal-*/pending/*",
-        "arn:aws:s3:::auth-gate-console-*/avatars/*",
-        "arn:aws:s3:::auth-gate-console-*/pending/*"
+        "arn:aws:s3:::auth-gate-portal-${STAGE}-*/avatars/*",
+        "arn:aws:s3:::auth-gate-portal-${STAGE}-*/pending/*",
+        "arn:aws:s3:::auth-gate-console-${STAGE}-*/avatars/*",
+        "arn:aws:s3:::auth-gate-console-${STAGE}-*/pending/*"
       ]
     },
     {
@@ -67,7 +77,8 @@
       "Resource": "arn:aws:kms:ap-southeast-1:826113468815:key/*",
       "Condition": {
         "StringEquals": {
-          "aws:ResourceTag/app": "auth-gate"
+          "aws:ResourceTag/app": "auth-gate",
+          "aws:ResourceTag/stage": "${STAGE}"
         }
       }
     },

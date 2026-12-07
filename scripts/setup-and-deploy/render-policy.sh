@@ -12,9 +12,12 @@ stage="$1" file="$2"
 [[ "$stage" =~ ^[a-z][a-z0-9]*$ ]] || die "bad stage name: $stage"
 [ -f "$file" ] || die "no such file: $file"
 
-rendered="$(sed "s/\${STAGE}/$stage/g" "$file")"
+# ${BOUNDARY_SUFFIX} is empty for stg, which keeps the original boundary name, and -<stage> otherwise.
+suffix="-$stage"
+[ "$stage" != stg ] || suffix=""
+rendered="$(sed -e "s/\${STAGE}/$stage/g" -e "s/\${BOUNDARY_SUFFIX}/$suffix/g" "$file")"
 # shellcheck disable=SC2016 # the dollar sign is literal: it looks for a leftover placeholder
 if grep -q '\${' <<<"$rendered"; then
-  die "$file has a placeholder other than \${STAGE}"
+  die "$file has a placeholder other than \${STAGE} and \${BOUNDARY_SUFFIX}"
 fi
 jq -c . <<<"$rendered" || die "$file is not valid JSON after rendering"

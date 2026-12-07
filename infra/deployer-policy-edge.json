@@ -36,7 +36,7 @@
       }
     },
     {
-      "Sid": "AccountWideCloudFrontPoliciesHaveNoResourceScope",
+      "Sid": "AccountWideCloudFrontPoliciesCannotBeTaggedSoNoStageScope",
       "Effect": "Allow",
       "Action": [
         "cloudfront:CreateCachePolicy",

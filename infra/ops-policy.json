@@ -42,11 +42,27 @@
       "Action": [
         "sns:*Topic*",
         "sns:Subscribe",
-        "sns:Unsubscribe",
-        "sns:GetSubscriptionAttributes",
-        "sns:ListSubscriptionsByTopic"
+        "sns:ListSubscriptionsByTopic",
+        "sns:TagResource",
+        "sns:UntagResource",
+        "sns:ListTagsForResource",
+        "sns:GetDataProtectionPolicy",
+        "sns:PutDataProtectionPolicy"
       ],
       "Resource": "arn:aws:sns:ap-southeast-1:826113468815:auth-gate-alarms-${STAGE}"
+    },
+    {
+      "Sid": "ManageTheAlarmSubscriptions",
+      "Effect": "Allow",
+      "Action": [
+        "sns:Unsubscribe",
+        "sns:GetSubscriptionAttributes",
+        "sns:SetSubscriptionAttributes"
+      ],
+      "Resource": [
+        "arn:aws:sns:ap-southeast-1:826113468815:auth-gate-alarms-${STAGE}",
+        "arn:aws:sns:ap-southeast-1:826113468815:auth-gate-alarms-${STAGE}:*"
+      ]
     },
     {
       "Sid": "ManageTheAlarms",
@@ -55,7 +71,9 @@
         "cloudwatch:PutMetricAlarm",
         "cloudwatch:DeleteAlarms",
         "cloudwatch:DescribeAlarms",
-        "cloudwatch:TagResource"
+        "cloudwatch:TagResource",
+        "cloudwatch:UntagResource",
+        "cloudwatch:ListTagsForResource"
       ],
       "Resource": "arn:aws:cloudwatch:ap-southeast-1:826113468815:alarm:auth-gate-${STAGE}-*"
     },

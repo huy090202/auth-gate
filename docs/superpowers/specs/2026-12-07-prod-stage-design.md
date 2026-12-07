@@ -119,6 +119,11 @@ existing `app = auth-gate`. The KMS and CloudFront rights require both tags, so 
 that stage's key and distribution. A right that IAM cannot scope by name or tag, such as account-wide CloudFront policies,
 stays account-wide, as it is today. The policy lists each one with its reason.
 
+**Known gap.** The account-wide CloudFront Update and Delete rights on response-headers policies,
+cache policies and origin access controls stay on `*`: their IDs are unknown before creation and
+they cannot be tagged. So stg's CI, which runs only from `main`, could alter prod's headers or
+cache policy. It still cannot reach prod's data or keys.
+
 **Identities:**
 
 | Identity | Policies | Trust |
@@ -127,8 +132,14 @@ stays account-wide, as it is today. The policy lists each one with its reason.
 | Role `ci-auth-gate-deploy` | the stg pair | pushes to `main` (unchanged) |
 | Role `ci-auth-gate-deploy-prod` | the prod pair and `auth-gate-ops-policy-prod` (backups, alarms, SNS, metric filters) | only `workflow_dispatch` runs in the GitHub Environment `prod`. Its OIDC `sub` has the same ID-carrying form as the stg role's, ending in `:environment:prod` instead of `:ref:refs/heads/main` |
 
-**Boundary.** The permissions boundary `auth-gate-boundary` stays shared. It caps every role the
-deployer creates, whatever the stage.
+**Boundary.** The permissions boundary is per stage. `infra/role-boundary.json` is a template with
+`${STAGE}`, rendered by `render-policy.sh`: stg keeps the name `auth-gate-boundary`, prod is
+`auth-gate-boundary-prod`. Its tables, SSM paths, log groups and avatar buckets name the stage, and
+its KMS conditions require `aws:ResourceTag/stage = <stage>`. Each rendered deployer policy lets
+its deployer create roles only under its own stage's boundary, and the templates
+(`template.yaml`, `console.yaml`, `portal.yaml`) pick the boundary with an `IsProd` condition. A
+shared boundary would let stg's CI make a role that reaches prod's table, parameters and key. No
+deployer policy grants a right to change either boundary policy.
 
 **Names.** The prod role's name keeps the rule from the CI work: it does not match
 `auth-gate-*`, so no deployer can rewrite its trust policy.

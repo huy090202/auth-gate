@@ -58,6 +58,7 @@ Parameters:
       Set by the deploy script from SSM; the WAF is off unless the owner turns it on.
 
 Conditions:
+  IsProd: !Equals [!Ref Stage, prod]
   HasDomain: !Not [!Equals [!Ref DomainName, ""]]
   HasWaf: !Not [!Equals [!Ref WebAclArn, none]]
   HasVerifyReservedConcurrency: !Not [!Equals [!Ref VerifyReservedConcurrency, 0]]
@@ -78,7 +79,10 @@ Globals:
     # The ceiling on every role here: a right added to a role below must also be in
     # infra/role-boundary.json, or it is denied at run time. The deployer cannot change
     # a role that lacks this boundary (infra/deployer-policy.json).
-    PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/auth-gate-boundary
+    PermissionsBoundary: !If
+        - IsProd
+        - !Sub arn:aws:iam::${AWS::AccountId}:policy/auth-gate-boundary-prod
+        - !Sub arn:aws:iam::${AWS::AccountId}:policy/auth-gate-boundary
 
 Resources:
   Table:

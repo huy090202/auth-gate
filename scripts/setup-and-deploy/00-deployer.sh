@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Create the IAM user auth-gate-deployer with the stg rendering of infra/deployer-policy.json and
-# infra/deployer-policy-edge.json (and the prod policies, attached to nobody), the permissions boundary auth-gate-boundary from
-# infra/role-boundary.json, and a local AWS profile of the same name, which the other scripts use by default. Rerun it after changing either JSON.
+# infra/deployer-policy-edge.json (and the prod policies, attached to nobody), the permissions boundaries auth-gate-boundary and
+# auth-gate-boundary-prod from infra/role-boundary.json, and a local AWS profile of the same name, which the other scripts use by default. Rerun it after changing either JSON.
 # Run with an admin profile: ADMIN_PROFILE=default ./00-deployer.sh
 # The secret access key goes straight into ~/.aws/credentials; it is never printed.
 set -euo pipefail
@@ -24,35 +24,44 @@ fi
 
 account="$(aws sts get-caller-identity "${admin[@]}" --query Account --output text)"
 
-# The ceiling on every auth-gate-* role. It comes before the deployer policy, which only lets
-# the deployer make roles under this ARN, and before the early exit on an existing access key.
-boundary_arn="arn:aws:iam::$account:policy/$BOUNDARY_NAME"
-boundary_file="$ROOT/infra/role-boundary.json"
-if default_version="$(aws iam get-policy "${admin[@]}" --policy-arn "$boundary_arn" \
-  --query Policy.DefaultVersionId --output text 2>/dev/null)"; then
-  current="$(aws iam get-policy-version "${admin[@]}" --policy-arn "$boundary_arn" --version-id "$default_version" \
-    --query PolicyVersion.Document --output json | jq -Sc .)"
-  if [ "$current" = "$(jq -Sc . "$boundary_file")" ]; then
-    echo "boundary $BOUNDARY_NAME unchanged ($default_version)"
-  else
-    # IAM keeps at most 5 versions, and never lets the default one go.
-    count="$(aws iam list-policy-versions "${admin[@]}" --policy-arn "$boundary_arn" \
-      --query 'length(Versions)' --output text)"
-    if [ "$count" -ge 5 ]; then
-      oldest="$(aws iam list-policy-versions "${admin[@]}" --policy-arn "$boundary_arn" \
-        --query 'sort_by(Versions[?!IsDefaultVersion], &CreateDate)[0].VersionId' --output text)"
-      aws iam delete-policy-version "${admin[@]}" --policy-arn "$boundary_arn" --version-id "$oldest"
-      echo "removed boundary version $oldest"
+# The ceiling on every auth-gate-* role. One per stage: infra/role-boundary.json is a template
+# like the deployer ones, so a role under stg's boundary cannot reach prod's table, parameters or
+# key. stg keeps the name auth-gate-boundary; prod is auth-gate-boundary-prod. They come before
+# the deployer policies, which only let the deployer make roles under its own stage's boundary,
+# and before the early exit on an existing access key.
+# ensure_boundary <name> <stage>: create the policy, or add a version if the rendered JSON differs.
+ensure_boundary() {
+  local name="$1" stage="$2" arn doc default_version current count oldest new_version
+  arn="arn:aws:iam::$account:policy/$name"
+  doc="$("$ROOT/scripts/setup-and-deploy/render-policy.sh" "$stage" "$ROOT/infra/role-boundary.json")" \
+    || die "could not render role-boundary.json for $stage"
+  if default_version="$(aws iam get-policy "${admin[@]}" --policy-arn "$arn" \
+    --query Policy.DefaultVersionId --output text 2>/dev/null)"; then
+    current="$(aws iam get-policy-version "${admin[@]}" --policy-arn "$arn" --version-id "$default_version" \
+      --query PolicyVersion.Document --output json | jq -Sc .)"
+    if [ "$current" = "$(jq -Sc . <<<"$doc")" ]; then
+      echo "boundary $name unchanged ($default_version)"
+    else
+      # IAM keeps at most 5 versions, and never lets the default one go.
+      count="$(aws iam list-policy-versions "${admin[@]}" --policy-arn "$arn" \
+        --query 'length(Versions)' --output text)"
+      if [ "$count" -ge 5 ]; then
+        oldest="$(aws iam list-policy-versions "${admin[@]}" --policy-arn "$arn" \
+          --query 'sort_by(Versions[?!IsDefaultVersion], &CreateDate)[0].VersionId' --output text)"
+        aws iam delete-policy-version "${admin[@]}" --policy-arn "$arn" --version-id "$oldest"
+        echo "removed boundary version $oldest"
+      fi
+      new_version="$(aws iam create-policy-version "${admin[@]}" --policy-arn "$arn" \
+        --policy-document "$doc" --set-as-default --query PolicyVersion.VersionId --output text)"
+      echo "boundary $name updated to $new_version (was $default_version)"
     fi
-    new_version="$(aws iam create-policy-version "${admin[@]}" --policy-arn "$boundary_arn" \
-      --policy-document "file://$boundary_file" --set-as-default --query PolicyVersion.VersionId --output text)"
-    echo "boundary $BOUNDARY_NAME updated to $new_version (was $default_version)"
+  else
+    aws iam create-policy "${admin[@]}" --policy-name "$name" --policy-document "$doc" >/dev/null
+    echo "created boundary $name"
   fi
-else
-  aws iam create-policy "${admin[@]}" --policy-name "$BOUNDARY_NAME" \
-    --policy-document "file://$boundary_file" >/dev/null
-  echo "created boundary $BOUNDARY_NAME"
-fi
+}
+ensure_boundary "$BOUNDARY_NAME" stg
+ensure_boundary "$BOUNDARY_NAME-prod" prod
 
 # Managed policies, not inline: inline user policies are capped at 2 KB, and one managed policy
 # at 6144 non-whitespace characters, so the rights are split in files. The two infra/deployer-*

@@ -113,7 +113,7 @@
       ],
       "Condition": {
         "StringEquals": {
-          "iam:PermissionsBoundary": "arn:aws:iam::826113468815:policy/auth-gate-boundary"
+          "iam:PermissionsBoundary": "arn:aws:iam::826113468815:policy/auth-gate-boundary${BOUNDARY_SUFFIX}"
         }
       }
     },
@@ -232,7 +232,9 @@
       "Resource": [
         "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-${STAGE}-*",
         "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-console-${STAGE}",
-        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-portal-${STAGE}"
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-console-${STAGE}:*",
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-portal-${STAGE}",
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-portal-${STAGE}:*"
       ]
     }
   ]

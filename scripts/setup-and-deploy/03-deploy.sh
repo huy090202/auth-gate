@@ -56,7 +56,7 @@ deploy() {
   # Read once per run, passed on both passes. Off is the sentinel none: sam rejects empty overrides and an omitted one keeps the previous value, so neither could detach the web ACL.
   params+=("WebAclArn=${web_acl_arn:-none}")
   # The SAM bucket is shared by every project in the account; the deployer may write only
-  # under auth-gate-* in it (infra/deployer-policy.json).
+  # under its own <stack>/ prefix in it (infra/deployer-policy.json).
   sam deploy --template-file "$ROOT/infra/template.yaml" \
     --stack-name "$STACK" --region "$REGION" \
     --capabilities CAPABILITY_IAM --resolve-s3 --s3-prefix "$STACK" \

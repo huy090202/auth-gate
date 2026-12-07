@@ -93,7 +93,7 @@ elif [[ -n "$reserved" ]]; then
   params+=("ReservedConcurrency=$reserved")
 fi
 # The SAM bucket is shared by every project in the account; the deployer may write only
-# under auth-gate-* in it (infra/deployer-policy.json).
+# under its own <stack>/ prefix in it (infra/deployer-policy.json).
 sam deploy --template-file "$ROOT/infra/console.yaml" \
   --stack-name "$STACK" --region "$REGION" \
   --capabilities CAPABILITY_IAM --resolve-s3 --s3-prefix "$STACK" \

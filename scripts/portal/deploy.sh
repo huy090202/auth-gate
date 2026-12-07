@@ -111,7 +111,7 @@ params+=("WebAclArn=${web_acl_arn:-none}")
 reserved="$(reserved_concurrency portal)" || exit 1
 [[ -z "$reserved" ]] || params+=("ReservedConcurrency=$reserved")
 # The SAM bucket is shared by every project in the account; the deployer may write only
-# under auth-gate-* in it (infra/deployer-policy.json).
+# under its own <stack>/ prefix in it (infra/deployer-policy.json).
 sam deploy --template-file "$ROOT/infra/portal.yaml" \
   --stack-name "$STACK" --region "$REGION" \
   --capabilities CAPABILITY_IAM --resolve-s3 --s3-prefix "$STACK" \
