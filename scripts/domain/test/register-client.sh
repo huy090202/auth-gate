@@ -8,6 +8,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home" "$tmp/tree/scripts/domain"
+mkdir -p "$tmp/tree/scripts/lib"
+cp "$root/scripts/lib/prod-guards.sh" "$tmp/tree/scripts/lib/"
 cp "$root/scripts/domain/lib.sh" "$tmp/tree/scripts/domain/"
 for app in console portal; do
   mkdir -p "$tmp/tree/scripts/$app"

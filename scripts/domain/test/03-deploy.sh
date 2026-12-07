@@ -11,6 +11,8 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home" "$tmp/tree/scripts/setup-and-deploy" "$tmp/tree/scripts/domain" "$tmp/tree/scripts/waf" \
   "$tmp/tree/infra" "$tmp/tree/bin"
 cp "$root/scripts/setup-and-deploy/lib.sh" "$root/scripts/setup-and-deploy/03-deploy.sh" "$tmp/tree/scripts/setup-and-deploy/"
+mkdir -p "$tmp/tree/scripts/lib"
+cp "$root/scripts/lib/prod-guards.sh" "$tmp/tree/scripts/lib/"
 cp "$root/scripts/domain/lib.sh" "$tmp/tree/scripts/domain/"
 cp "$root/scripts/waf/lib.sh" "$tmp/tree/scripts/waf/"
 : >"$tmp/tree/bin/bootstrap.zip"

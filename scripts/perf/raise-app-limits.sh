@@ -9,6 +9,7 @@ set -euo pipefail
 # shellcheck source=../console/lib.sh
 # shellcheck source-path=SCRIPTDIR
 . "$(dirname "${BASH_SOURCE[0]}")/../console/lib.sh"
+refuse_prod "$(basename "$0")"
 
 command -v jq >/dev/null || die "jq is required"
 export AWS_PROFILE="${ADMIN_PROFILE:-default}"

@@ -12,6 +12,8 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home" "$tmp/tree/scripts/portal" "$tmp/tree/scripts/domain" "$tmp/tree/scripts/waf"
 cp "$root/scripts/portal/lib.sh" "$root/scripts/portal/deploy.sh" "$tmp/tree/scripts/portal/"
+mkdir -p "$tmp/tree/scripts/lib"
+cp "$root/scripts/lib/prod-guards.sh" "$tmp/tree/scripts/lib/"
 cp "$root/scripts/domain/lib.sh" "$tmp/tree/scripts/domain/"
 cp "$root/scripts/waf/lib.sh" "$tmp/tree/scripts/waf/"
 export HOME="$tmp/home" AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null

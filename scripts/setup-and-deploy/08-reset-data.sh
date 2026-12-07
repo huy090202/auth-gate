@@ -11,6 +11,7 @@ set -euo pipefail
 # shellcheck source=lib.sh
 # shellcheck source-path=SCRIPTDIR
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+refuse_prod "$(basename "$0")"
 
 apply=0
 case "${1:-}" in

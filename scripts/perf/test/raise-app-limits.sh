@@ -64,7 +64,9 @@ run() {
 }
 patches() { grep -c '^curl .*-X PATCH' "$CALLS" || true; }
 
-for stage in stg prod; do
+# prod is refused by raise-app-limits.sh now (task 5); prod-guards.sh covers that.
+# shellcheck disable=SC2043
+for stage in stg; do
   run STAGE=$stage PORTAL_ID=portal-id-1 CONSOLE_ID=console-id-2
   want='{"rateLimit":{"burst":1000,"perSecond":500}}'
   if [ "$rc" -eq 0 ] && [ "$(patches)" -eq 2 ] \
