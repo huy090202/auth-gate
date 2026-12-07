@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Refuse to deploy from CI unless all three stacks (four on prod, with the ops stack) already exist
-# and can be updated. CI never
-# creates a stack: a first deploy or a recovery runs by hand under the admin profile.
+# and can be updated. CI never creates a stack: a first deploy or a recovery runs by hand under
+# the admin profile.
 # Reads STAGE (default stg) and AWS_REGION. Exit 0 only when every required stack is deployable.
 set -euo pipefail
 # shellcheck source=../setup-and-deploy/lib.sh

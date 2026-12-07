@@ -9,7 +9,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home" "$tmp/state"
 export HOME="$tmp/home" AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
-export AWS_REGION=ap-southeast-1 CALLS="$tmp/calls" STATE="$tmp/state" GITHUB_SHA=abcdef0123456789
+export AWS_REGION=ap-southeast-1 CALLS="$tmp/calls" STATE="$tmp/state" DEPLOY_SHA=abcdef0123456789 GITHUB_SHA=1111111aaaaaaaa
 unset AWS_ACCESS_KEY_ID
 
 # list-backups serves STATE/<table> ("name arn" lines, already including the new backup) in pages of 5.
@@ -55,6 +55,16 @@ rm -f "${STATE:?}"/*
 run stg
 if [ "$rc" -eq 0 ] && grep -qE -- '--backup-name auth-gate-stg-[0-9]{8}T[0-9]{6}-abcdef0( |$)' "$CALLS" \
   && [ "$(grep -c create-backup "$CALLS")" = 3 ]; then ok name_has_sha; else bad "name_has_sha ($out)"; fi
+
+# Why: Actions pins GITHUB_SHA to the head of main on a dispatch, so a rollback's backups must
+# take the commit from DEPLOY_SHA, and must never read GITHUB_SHA.
+rm -f "${STATE:?}"/*
+run stg
+if grep -qE -- '-abcdef0( |$)' "$CALLS" && ! grep -q -- '-1111111' "$CALLS"; then ok deploy_sha_wins_over_head_and_github_sha; else bad "deploy_sha_wins ($out)"; fi
+rm -f "${STATE:?}"/*
+head7="$(git -C "$dir/../.." rev-parse HEAD | cut -c1-7)"
+out="$(: >"$CALLS"; env -u DEPLOY_SHA bash "$dir/backup.sh" stg 2>&1)" || true
+if grep -qE -- "-$head7( |$)" "$CALLS" && ! grep -q -- '-1111111' "$CALLS"; then ok github_sha_is_ignored; else bad "github_sha_is_ignored ($out)"; fi
 
 # Why: the keep count is the whole retention policy; one off means lost history or a full account.
 rm -f "${STATE:?}"/*; t=auth-gate-stg

@@ -28,23 +28,25 @@ printf 'Accept: application/vnd.github+json\nX-GitHub-Api-Version: 2022-11-28\n'
 # api PATH OUTFILE: GET, and die unless the answer is HTTP 200.
 api() {
   local code
-  code="$(curl -sS -o "$2" -w '%{http_code}' -H "@$tmp/headers" "https://api.github.com$1")" \
+  code="$(curl -sS --max-time 20 -o "$2" -w '%{http_code}' -H "@$tmp/headers" "https://api.github.com$1")" \
     || die "request failed: $1"
   [ "$code" = 200 ] || die "GitHub answered HTTP $code for $1"
 }
 
 base="/repos/$GITHUB_REPOSITORY/actions"
 api "$base/workflows/ci.yml/runs?head_sha=$sha&branch=main&event=push&per_page=100" "$tmp/runs.json"
-# The newest run by created_at decides; the list order is not trusted.
-run="$(jq -ec '[.workflow_runs[]?] | sort_by(.created_at) | last // empty' "$tmp/runs.json")" \
+# Do not trust the query filters alone: select the push run on main for this commit in jq, then
+# the newest by created_at (the list order is not trusted).
+run="$(jq -c --arg sha "$sha" '[.workflow_runs[]? | select(.head_sha == $sha and .event == "push" and .head_branch == "main")]
+  | sort_by(.created_at) | last' "$tmp/runs.json")" \
   || die "malformed answer for the run list"
-[ -n "$run" ] || die "no ci.yml push run for $sha"
+[ "$run" != null ] || die "no ci.yml push run for $sha"
 [ "$(jq -r '.conclusion' <<<"$run")" = success ] || die "the ci.yml run for $sha did not conclude success"
 run_id="$(jq -r '.id' <<<"$run")"
 [[ "$run_id" =~ ^[0-9]+$ ]] || die "malformed run id"
 
 # The jobs endpoint returns the latest attempt by default.
-api "$base/runs/$run_id/jobs?per_page=100" "$tmp/jobs.json"
+api "$base/runs/$run_id/jobs?filter=latest&per_page=100" "$tmp/jobs.json"
 jq -e '[.jobs[]? | select(.name == "deploy")] | length == 1 and .[0].conclusion == "success"' \
   "$tmp/jobs.json" >/dev/null || die "the deploy job of the ci.yml run for $sha did not conclude success"
 

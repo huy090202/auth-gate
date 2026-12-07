@@ -15,6 +15,7 @@ permissions:
 jobs:
   gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
       actions: read
@@ -34,6 +35,7 @@ jobs:
   deploy:
     needs: gate
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     environment: prod
     permissions:
       id-token: write
@@ -71,7 +73,7 @@ jobs:
       - run: scripts/ci/preflight.sh
       - run: scripts/backup/backup.sh prod
         env:
-          GITHUB_SHA: ${{ needs.gate.outputs.sha }}
+          DEPLOY_SHA: ${{ needs.gate.outputs.sha }}
       - run: scripts/setup-and-deploy/02-build.sh
       - run: scripts/setup-and-deploy/03-deploy.sh
       - run: scripts/setup-and-deploy/04-smoke.sh

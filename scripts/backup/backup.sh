@@ -16,7 +16,9 @@ export STAGE
 # shellcheck source-path=SCRIPTDIR
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-sha="${GITHUB_SHA:-}"
+# DEPLOY_SHA names the commit being deployed (a rollback deploys an old one). GITHUB_SHA is never
+# read: Actions fixes it to the head of main on a dispatch.
+sha="${DEPLOY_SHA:-}"
 [ -n "$sha" ] || sha="$(git -C "$ROOT" rev-parse HEAD)"
 sha7="${sha:0:7}"
 [[ "$sha7" =~ ^[0-9a-f]{7}$ ]] || die "cannot derive a 7-character commit hash"
