@@ -81,5 +81,19 @@ set_app_rate_limit() {
   status="$(curl -sS --connect-timeout 5 --max-time 30 -o "$dir/limit-resp" -w '%{http_code}' -X PATCH "$api/api/clients/$client_id" \
     -H @"$headers" -H 'content-type: application/json' \
     --data-binary @"$dir/limit-body")" || status="network error"
-  [[ "$status" == 200 ]] || die "the client exists and its key is stored, but its rate limit is still the default (PATCH -> $status). Run: ADMIN_PROFILE=default STAGE=$STAGE scripts/perf/raise-app-limits.sh"
+  [[ "$status" == 200 ]] && return 0
+  if [ "$STAGE" = prod ]; then
+    # raise-app-limits.sh refuses prod, so print the PATCH by hand. The key is read by a builtin
+    # printf into a mode-600 file, so it is on no argv; the client id is a placeholder.
+    cat >&2 <<EOF
+error: the client exists and its key is stored, but its rate limit is still the default (PATCH -> $status).
+raise-app-limits.sh refuses prod. Run by hand under admin, with the client id of the app:
+  umask 077; h="\$(mktemp)"
+  printf 'x-internal-access-key: %s\\n' "\$(aws ssm get-parameter --profile default --region $REGION --name /credo/auth-gate/prod/admin-key --with-decryption --query Parameter.Value --output text)" >"\$h"
+  curl -sS -X PATCH "$api/api/clients/<client-id>" -H @"\$h" -H 'content-type: application/json' \\
+    --data '{"rateLimit":{"burst":1000,"perSecond":500}}'; rm -f "\$h"
+EOF
+    exit 1
+  fi
+  die "the client exists and its key is stored, but its rate limit is still the default (PATCH -> $status). Run: ADMIN_PROFILE=default STAGE=$STAGE scripts/perf/raise-app-limits.sh"
 }

@@ -113,7 +113,8 @@ aws cloudfront create-invalidation --distribution-id "$dist" --paths '/*' >/dev/
 echo "invalidated $dist"
 
 echo "BaseUrl: $(output "$STACK" BaseUrl)"
-echo "RawConsoleUrl: $(output "$STACK" RawConsoleUrl)"
+# The repository is public and CI logs are too: the raw Function URL of prod stays out of them.
+if [ "${CI:-}" != true ] || [ "$STAGE" != prod ]; then echo "RawConsoleUrl: $(output "$STACK" RawConsoleUrl)"; fi
 if [[ -z "$public_url" ]]; then
   echo "PublicBaseUrl was empty on this pass (the domain did not exist): deploy again to set it; avatar uploads fail on CORS until then."
 fi

@@ -81,4 +81,5 @@ if [ -z "$DOMAIN" ]; then
 fi
 
 echo "BaseUrl: $(output BaseUrl)"
-echo "RawVerifyUrl: $(output RawVerifyUrl)"
+# The repository is public and CI logs are too: the raw Function URL of prod stays out of them.
+if [ "${CI:-}" != true ] || [ "$STAGE" != prod ]; then echo "RawVerifyUrl: $(output RawVerifyUrl)"; fi

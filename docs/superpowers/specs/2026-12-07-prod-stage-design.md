@@ -351,7 +351,7 @@ Each test states its reason.
   - it refuses a `SHA` whose stg run failed or is still running;
   - it accepts a `SHA` whose stg run succeeded.
 - **Templates.**
-  - `sam validate` passes for `auth-gate-ops-prod`.
+  - Templates are validated by `sam` at deploy; `sam` is not part of `check`.
   - Reserved concurrency is set only when `STAGE=prod`.
 - **Host names.** `prod` gives `api.authgatehq.com`, and `stg` gives `api-stg.authgatehq.com`, for
   all three apps.

@@ -255,8 +255,8 @@ not only this one.** auth-app's default is `https://api.$DOMAIN`, which is now p
 deployed without the variable would verify tokens against prod. Changing that default is a
 follow-up in the auth-app repository.
 
-**2f. Stg is back.** Run the whole stg deploy once more from `main`, to prove CI is green on the
-new names. Open the `ci` push run of 2c in the Actions tab. If its `deploy` job failed, fix the cause
+**2f. Stg is back.** Confirm the 2c push run is green; re-run it in Actions if not. That proves CI is
+green on the new names. If its `deploy` job failed, fix the cause
 and **re-run that run** (Re-run all jobs): the prod gate trusts only the `ci.yml` push run of the
 commit, so a `workflow_dispatch` run of `ci.yml` does not count for step 6. Wait until it is green.
 This is check 2.
@@ -737,9 +737,21 @@ Prod is done when the seven checks have their evidence.
   The tables have deletion protection, so a stack with a table needs `99-purge.sh --prod` (or the
   Console's or the Portal's `purge.sh --prod`) first; each asks you to type `purge prod`. Do not
   purge a prod stack that holds data you want.
+  The purge scripts need `AWS_PROFILE=default` (admin), for example
+  `AWS_PROFILE=default STAGE=prod scripts/setup-and-deploy/99-purge.sh --prod`. After a purge and
+  recreate of AuthGate, the old smoke client is gone but its SSM parameters remain, and
+  `05-smoke-prod-setup.sh` would answer "already exist". Delete them first, then rerun it:
+
+  ```bash
+  for p in smoke-key smoke-pin; do
+    AWS_PROFILE=default aws ssm delete-parameter --region ap-southeast-1 --name "/credo/auth-gate/prod/$p"
+  done
+  AWS_PROFILE=default STAGE=prod ADMIN_PROFILE=default scripts/setup-and-deploy/05-smoke-prod-setup.sh
+  ```
 - **A prod stack stuck in `UPDATE_ROLLBACK_FAILED`.** Under admin:
   `aws cloudformation continue-update-rollback --stack-name <stack> --profile default`, adding
   `--resources-to-skip <LogicalId>` for a resource that cannot roll back. Then run
   `deploy-prod.yml` again.
 - **`register-client.sh prod` failed after it stored the key.** Do not rerun it: it refuses (the key is
-  stored), and `--replace` registers a second client. Read its message: it names the recovery.
+  stored). `--replace` is refused on prod: prod names never change. A lost key is rotated with
+  `POST /api/clients/<id>/keys`. Read its message: it names the recovery.

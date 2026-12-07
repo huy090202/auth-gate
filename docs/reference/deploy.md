@@ -404,6 +404,7 @@ Environment, whatever the event.
 The Environment holds the variables `PORTAL_EMAIL_FROM` and `PORTAL_TURNSTILE_SITE_KEY`; if one is
 missing, GitHub falls back to the repository variable of the same name, which holds stg's value.
 Concurrency group `deploy-prod`, never cancelled.
+The prod role's session is 1 hour, the same as the job timeout (60 minutes).
 
 1. **The gate**, `scripts/ci/prod-gate.sh`: refuses unless the commit is an ancestor of
    `origin/main` and its `ci.yml` push run, including the `deploy` job, concluded `success`.
