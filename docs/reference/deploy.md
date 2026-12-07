@@ -466,7 +466,7 @@ that verify's first invocation creates) and before the first workflow run (the p
 `--resources-to-skip <LogicalId>` when needed. The SAM artifact expiry covers stg's prefixes only, so
 prod's artifacts stay for any rollback.
 
-**Rollback.** Run `deploy-prod.yml` again with an earlier good `sha`. If data was damaged, restore
+**Rollback.** Run `deploy-prod.yml` again with an earlier good `sha`. A rollback goes back only to commits that contain the prod stage: the gate refuses an earlier one with "predates the prod stage". If data was damaged, restore
 from the backup made just before the bad deploy and copy back what is needed.
 
 ## Rate limit of the Portal and the Console

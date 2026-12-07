@@ -18,6 +18,9 @@ case "$input" in -*) die "not a commit: $input" ;; esac
 sha="$(git rev-parse --verify "$input^{commit}" 2>/dev/null)" || die "cannot resolve a commit from: $input"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "resolved value is not a 40-character commit hash"
 git merge-base --is-ancestor "$sha" origin/main || die "$sha is not on origin/main"
+# A commit from before the prod stage has no backup script, so a prod deploy of it could not make
+# its pre-deploy backup and its templates do not know the stage.
+git cat-file -e "$sha:scripts/backup/backup.sh" 2>/dev/null || die "$sha predates the prod stage"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT

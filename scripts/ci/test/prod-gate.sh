@@ -45,7 +45,10 @@ git init -q -b main
 git config user.email t@example.invalid
 git config user.name t
 git commit -q --allow-empty -m one
-git commit -q --allow-empty -m two
+pre_prod_sha="$(git rev-parse HEAD)"
+mkdir -p scripts/backup && : >scripts/backup/backup.sh
+git add scripts/backup/backup.sh
+git commit -q -m two
 main_sha="$(git rev-parse HEAD)"
 git checkout -q -b side
 git commit -q --allow-empty -m side
@@ -73,6 +76,9 @@ expect() { # expect pass|refuse NAME ARG [ERROR-TEXT]
 }
 
 expect refuse refuses_not_on_main "$side_sha" "is not on origin/main"
+# Why: a rollback to a commit from before the prod stage has no backup script and no prod
+# templates; the gate must say so instead of letting the workflow fail half way.
+expect refuse refuses_pre_prod_commit "$pre_prod_sha" "predates the prod stage"
 expect refuse refuses_junk_input_short "zz9" "cannot resolve a commit"
 expect refuse refuses_junk_input_shell "main; rm -rf /" "cannot resolve a commit"
 expect refuse refuses_option_like_input "--all" "not a commit"
