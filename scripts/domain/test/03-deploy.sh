@@ -75,10 +75,10 @@ else nok "no domain: overrides wrong (rc=$rc)"; cat "$tmp/sam.log" "$tmp/out"; f
 
 run issued
 if [ "$rc" -eq 0 ] && [ "$(wc -l <"$SAM_LOG")" -eq 1 ] \
-  && grep -q "DomainName=api.authgatehq.com" "$SAM_LOG" \
+  && grep -q "DomainName=api-t.authgatehq.com" "$SAM_LOG" \
   && grep -q "CertificateArn=arn:aws:acm:us-east-1:111122223333:certificate/abc" "$SAM_LOG" \
   && ! grep -q -e "DistributionBaseUrl" -e "HostedZoneId" "$SAM_LOG"; then
-  ok "domain: one sam deploy with DomainName=api.<domain> and the certificate"
+  ok "domain: one sam deploy with DomainName=api-<stage>.<domain> and the certificate"
 else nok "domain: overrides wrong (rc=$rc)"; cat "$SAM_LOG" "$tmp/out"; fi
 
 run pending

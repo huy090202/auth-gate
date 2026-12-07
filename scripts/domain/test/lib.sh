@@ -82,6 +82,12 @@ if probe denied 'domain_config'; then nok "SSM AccessDenied: dies"; else
   if grep -q AccessDenied "$tmp/out"; then ok "SSM AccessDenied: dies, error shown"; else nok "SSM AccessDenied: dies, error shown"; fi
 fi
 
-if probe issued 'DOMAIN=authgatehq.com; echo "$(app_host api) $(app_host "")"' && [ "$(cat "$tmp/out")" = "api.authgatehq.com authgatehq.com" ]; then ok "app_host"; else nok "app_host"; fi
+# Why: prod owns the bare names; every other stage carries its name so two stages never claim one host.
+probe issued 'STAGE=prod; DOMAIN=authgatehq.com; echo "$(app_host api) $(app_host admin) $(app_host "")"' || true
+if [ "$(cat "$tmp/out")" = "api.authgatehq.com admin.authgatehq.com authgatehq.com" ]; then ok app_host_prod; else nok app_host_prod; fi
+probe issued 'STAGE=stg; DOMAIN=authgatehq.com; echo "$(app_host api) $(app_host portal) $(app_host "")"' || true
+if [ "$(cat "$tmp/out")" = "api-stg.authgatehq.com portal-stg.authgatehq.com authgatehq.com" ]; then ok app_host_stg; else nok app_host_stg; fi
+probe issued 'STAGE=dev; DOMAIN=authgatehq.com; app_host api' || true
+if [ "$(cat "$tmp/out")" = "api-dev.authgatehq.com" ]; then ok app_host_other_stage; else nok app_host_other_stage; fi
 
 exit "$fail"

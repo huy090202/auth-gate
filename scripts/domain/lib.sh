@@ -8,7 +8,8 @@
 #   domain_config   sets DOMAIN and CERT_ARN from SSM. With no `domain` parameter both are
 #                   empty (deploy on the CloudFront address). With one, dies unless the
 #                   certificate-arn parameter exists and that ACM certificate is ISSUED.
-#   app_host PREFIX echoes PREFIX.DOMAIN, or DOMAIN for an empty prefix.
+#   app_host PREFIX echoes PREFIX.DOMAIN when STAGE is prod, PREFIX-STAGE.DOMAIN for any other
+#                   stage, and DOMAIN for an empty prefix (the apex is the same in every stage).
 #   set_app_rate_limit API CLIENT_ID HEADERS_FILE TMPDIR
 #                   PATCHes the app client to burst 1000 and 500 a second (create ignores the
 #                   field). The admin key header comes from HEADERS_FILE, never argv. Dies when
@@ -51,7 +52,13 @@ domain_config() {
 }
 
 app_host() {
-  if [ -n "${1:-}" ]; then echo "$1.$DOMAIN"; else echo "$DOMAIN"; fi
+  if [ -z "${1:-}" ]; then
+    echo "$DOMAIN"
+  elif [ "$STAGE" = prod ]; then
+    echo "$1.$DOMAIN"
+  else
+    echo "$1-$STAGE.$DOMAIN"
+  fi
 }
 
 set_app_rate_limit() {

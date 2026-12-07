@@ -4,14 +4,17 @@ Every app has a name on `authgatehq.com` (the decision and its reasons:
 [custom-domain](../memo/custom-domain.md); the design:
 [`docs/superpowers/specs/2026-11-23-custom-domain-design.md`](../superpowers/specs/2026-11-23-custom-domain-design.md)).
 
-| App | Hostname | rpId |
-| --- | --- | --- |
-| auth-app (docs and demo; its own repository) | `authgatehq.com` | `authgatehq.com` |
-| Portal | `portal.authgatehq.com` | `portal.authgatehq.com` |
-| Console | `admin.authgatehq.com` | `admin.authgatehq.com` |
-| AuthGate API | `api.authgatehq.com` | none |
+| App | prod hostname | stg hostname | rpId |
+| --- | --- | --- | --- |
+| auth-app (docs and demo; its own repository) | `authgatehq.com` | `authgatehq.com` | `authgatehq.com` |
+| Portal | `portal.authgatehq.com` | `portal-stg.authgatehq.com` | the stage's hostname |
+| Console | `admin.authgatehq.com` | `admin-stg.authgatehq.com` | the stage's hostname |
+| AuthGate API | `api.authgatehq.com` | `api-stg.authgatehq.com` | none |
 
-The hostnames are fixed in the scripts as prefixes of the `domain` parameter. DNS is at Cloudflare
+The rule: `prod` owns the bare names (`<prefix>.authgatehq.com`); every other stage is
+`<prefix>-<stage>.authgatehq.com`. The apex is the same in every stage.
+
+The hostnames are fixed in the scripts as prefixes of the `domain` parameter, plus the stage (`app_host` in `scripts/domain/lib.sh`). DNS is at Cloudflare
 and is yours to create: no script writes it and no API token exists. Every record is **DNS only**
 (grey cloud, never proxied): a proxy would hide the viewer's IP from the per-IP rate limits and
 from the audit log.

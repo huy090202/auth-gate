@@ -91,7 +91,7 @@ puts() { grep -c 'ssm put-parameter' "$CALLS" || true; }
 for app in console portal; do
   case "$app" in console) host="admin" ;; portal) host="portal" ;; esac
   stack="auth-gate-$app-stg"
-  export DOMAINSET=1 STORED=1 HOST="$host.authgatehq.com"
+  export DOMAINSET=1 STORED=1 HOST="$host-stg.authgatehq.com"
 
   run "$app" "" stg
   if [ "$rc" -ne 0 ] && [ "$(posts)" -eq 0 ] && [ "$(puts)" -eq 0 ] && grep -q -e "--replace" "$tmp/out"; then
@@ -106,8 +106,8 @@ for app in console portal; do
   run "$app" "replace $stack" stg --replace
   if [ "$rc" -eq 0 ] && [ "$(posts)" -eq 1 ] && [ "$(puts)" -eq 1 ] \
     && grep -q -e '--overwrite' <<<"$(grep 'ssm put-parameter' "$CALLS")" \
-    && [ "$(jq -r .rpId "$BODY_COPY")" = "$host.authgatehq.com" ] \
-    && [ "$(jq -r '.origins[0]' "$BODY_COPY")" = "https://$host.authgatehq.com" ] \
+    && [ "$(jq -r .rpId "$BODY_COPY")" = "$host-stg.authgatehq.com" ] \
+    && [ "$(jq -r '.origins[0]' "$BODY_COPY")" = "https://$host-stg.authgatehq.com" ] \
     && [ "$(patches)" -eq 1 ] && [ "$(jq -c . "$PATCH_COPY")" = '{"rateLimit":{"burst":1000,"perSecond":500}}' ] \
     && [ "$(grep -n -e '-X POST' "$CALLS" | cut -d: -f1)" -lt "$(grep -n -e '-X PATCH' "$CALLS" | cut -d: -f1)" ] \
     && grep -q -e 'api/clients/new-client-id' "$CALLS" \
@@ -138,7 +138,7 @@ for app in console portal; do
     ok "$app: no domain configured: --replace works without the host check"
   else nok "$app: no-domain replace (rc=$rc)"; cat "$tmp/out"; fi
 
-  export STORED=0 DOMAINSET=1 HOST="$host.authgatehq.com"
+  export STORED=0 DOMAINSET=1 HOST="$host-stg.authgatehq.com"
   run "$app" "" stg --replace
   if [ "$rc" -eq 0 ] && [ "$(posts)" -eq 1 ] && ! grep -q "Type 'replace" "$tmp/out"; then
     ok "$app: --replace with no stored key registers without a prompt"
