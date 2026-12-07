@@ -6,7 +6,10 @@
       "Effect": "Allow",
       "Action": "cloudformation:*",
       "Resource": [
-        "arn:aws:cloudformation:ap-southeast-1:826113468815:stack/auth-gate-*/*",
+        "arn:aws:cloudformation:ap-southeast-1:826113468815:stack/auth-gate-${STAGE}/*",
+        "arn:aws:cloudformation:ap-southeast-1:826113468815:stack/auth-gate-console-${STAGE}/*",
+        "arn:aws:cloudformation:ap-southeast-1:826113468815:stack/auth-gate-portal-${STAGE}/*",
+        "arn:aws:cloudformation:ap-southeast-1:826113468815:stack/auth-gate-waf-${STAGE}/*",
         "arn:aws:cloudformation:ap-southeast-1:826113468815:stack/aws-sam-cli-managed-default/*",
         "arn:aws:cloudformation:ap-southeast-1:aws:transform/Serverless-2016-10-31"
       ]
@@ -30,7 +33,12 @@
         "s3:GetObject",
         "s3:AbortMultipartUpload"
       ],
-      "Resource": "arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-m5yrn5zzyiu6/auth-gate-*"
+      "Resource": [
+        "arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-m5yrn5zzyiu6/auth-gate-${STAGE}/*",
+        "arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-m5yrn5zzyiu6/auth-gate-console-${STAGE}/*",
+        "arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-m5yrn5zzyiu6/auth-gate-portal-${STAGE}/*",
+        "arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-m5yrn5zzyiu6/auth-gate-waf-${STAGE}/*"
+      ]
     },
     {
       "Sid": "ListOurSamArtifacts",
@@ -39,7 +47,12 @@
       "Resource": "arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-m5yrn5zzyiu6",
       "Condition": {
         "StringLike": {
-          "s3:prefix": "auth-gate-*"
+          "s3:prefix": [
+            "auth-gate-${STAGE}/*",
+            "auth-gate-console-${STAGE}/*",
+            "auth-gate-portal-${STAGE}/*",
+            "auth-gate-waf-${STAGE}/*"
+          ]
         }
       }
     },
@@ -48,17 +61,21 @@
       "Effect": "Allow",
       "Action": "s3:*",
       "Resource": [
-        "arn:aws:s3:::auth-gate-console-*",
-        "arn:aws:s3:::auth-gate-console-*/*",
-        "arn:aws:s3:::auth-gate-portal-*",
-        "arn:aws:s3:::auth-gate-portal-*/*"
+        "arn:aws:s3:::auth-gate-console-${STAGE}-*",
+        "arn:aws:s3:::auth-gate-console-${STAGE}-*/*",
+        "arn:aws:s3:::auth-gate-portal-${STAGE}-*",
+        "arn:aws:s3:::auth-gate-portal-${STAGE}-*/*"
       ]
     },
     {
       "Sid": "ManageTheFunctions",
       "Effect": "Allow",
       "Action": "lambda:*",
-      "Resource": "arn:aws:lambda:ap-southeast-1:826113468815:function:auth-gate-*"
+      "Resource": [
+        "arn:aws:lambda:ap-southeast-1:826113468815:function:auth-gate-${STAGE}-*",
+        "arn:aws:lambda:ap-southeast-1:826113468815:function:auth-gate-console-${STAGE}*",
+        "arn:aws:lambda:ap-southeast-1:826113468815:function:auth-gate-portal-${STAGE}*"
+      ]
     },
     {
       "Sid": "ManageTheExecutionRoles",
@@ -72,7 +89,11 @@
         "iam:ListRolePolicies",
         "iam:ListAttachedRolePolicies"
       ],
-      "Resource": "arn:aws:iam::826113468815:role/auth-gate-*"
+      "Resource": [
+        "arn:aws:iam::826113468815:role/auth-gate-${STAGE}-*",
+        "arn:aws:iam::826113468815:role/auth-gate-console-${STAGE}-*",
+        "arn:aws:iam::826113468815:role/auth-gate-portal-${STAGE}-*"
+      ]
     },
     {
       "Sid": "ChangeRolesOnlyUnderTheBoundary",
@@ -85,7 +106,11 @@
         "iam:DetachRolePolicy",
         "iam:PutRolePermissionsBoundary"
       ],
-      "Resource": "arn:aws:iam::826113468815:role/auth-gate-*",
+      "Resource": [
+        "arn:aws:iam::826113468815:role/auth-gate-${STAGE}-*",
+        "arn:aws:iam::826113468815:role/auth-gate-console-${STAGE}-*",
+        "arn:aws:iam::826113468815:role/auth-gate-portal-${STAGE}-*"
+      ],
       "Condition": {
         "StringEquals": {
           "iam:PermissionsBoundary": "arn:aws:iam::826113468815:policy/auth-gate-boundary"
@@ -96,7 +121,11 @@
       "Sid": "PassRolesToLambdaOnly",
       "Effect": "Allow",
       "Action": "iam:PassRole",
-      "Resource": "arn:aws:iam::826113468815:role/auth-gate-*",
+      "Resource": [
+        "arn:aws:iam::826113468815:role/auth-gate-${STAGE}-*",
+        "arn:aws:iam::826113468815:role/auth-gate-console-${STAGE}-*",
+        "arn:aws:iam::826113468815:role/auth-gate-portal-${STAGE}-*"
+      ],
       "Condition": {
         "StringEquals": {
           "iam:PassedToService": "lambda.amazonaws.com"
@@ -122,7 +151,11 @@
         "dynamodb:DescribeKinesisStreamingDestination",
         "dynamodb:GetResourcePolicy"
       ],
-      "Resource": "arn:aws:dynamodb:ap-southeast-1:826113468815:table/auth-gate-*"
+      "Resource": [
+        "arn:aws:dynamodb:ap-southeast-1:826113468815:table/auth-gate-${STAGE}",
+        "arn:aws:dynamodb:ap-southeast-1:826113468815:table/auth-gate-console-${STAGE}",
+        "arn:aws:dynamodb:ap-southeast-1:826113468815:table/auth-gate-portal-${STAGE}"
+      ]
     },
     {
       "Sid": "CreateTheSigningKey",
@@ -131,7 +164,8 @@
       "Resource": "*",
       "Condition": {
         "StringEquals": {
-          "aws:RequestTag/app": "auth-gate"
+          "aws:RequestTag/app": "auth-gate",
+          "aws:RequestTag/stage": "${STAGE}"
         }
       }
     },
@@ -157,7 +191,8 @@
       "Resource": "arn:aws:kms:ap-southeast-1:826113468815:key/*",
       "Condition": {
         "StringEquals": {
-          "aws:ResourceTag/app": "auth-gate"
+          "aws:ResourceTag/app": "auth-gate",
+          "aws:ResourceTag/stage": "${STAGE}"
         }
       }
     },
@@ -169,7 +204,7 @@
         "kms:DeleteAlias",
         "kms:UpdateAlias"
       ],
-      "Resource": "arn:aws:kms:ap-southeast-1:826113468815:alias/auth-gate-*"
+      "Resource": "arn:aws:kms:ap-southeast-1:826113468815:alias/auth-gate-${STAGE}"
     },
     {
       "Sid": "ManageTheParameters",
@@ -182,9 +217,9 @@
         "ssm:AddTagsToResource"
       ],
       "Resource": [
-        "arn:aws:ssm:ap-southeast-1:826113468815:parameter/credo/auth-gate/*",
-        "arn:aws:ssm:ap-southeast-1:826113468815:parameter/credo/auth-gate-console/*",
-        "arn:aws:ssm:ap-southeast-1:826113468815:parameter/credo/auth-gate-portal/*"
+        "arn:aws:ssm:ap-southeast-1:826113468815:parameter/credo/auth-gate/${STAGE}/*",
+        "arn:aws:ssm:ap-southeast-1:826113468815:parameter/credo/auth-gate-console/${STAGE}/*",
+        "arn:aws:ssm:ap-southeast-1:826113468815:parameter/credo/auth-gate-portal/${STAGE}/*"
       ]
     },
     {
@@ -194,7 +229,11 @@
         "logs:FilterLogEvents",
         "logs:GetLogEvents"
       ],
-      "Resource": "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-*"
+      "Resource": [
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-${STAGE}-*",
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-console-${STAGE}",
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-portal-${STAGE}"
+      ]
     }
   ]
 }

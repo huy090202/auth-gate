@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Create the IAM user auth-gate-deployer with infra/deployer-policy.json and
-# infra/deployer-policy-edge.json, the permissions boundary auth-gate-boundary from
+# Create the IAM user auth-gate-deployer with the stg rendering of infra/deployer-policy.json and
+# infra/deployer-policy-edge.json (and the prod policies, attached to nobody), the permissions boundary auth-gate-boundary from
 # infra/role-boundary.json, and a local AWS profile of the same name, which the other scripts use by default. Rerun it after changing either JSON.
 # Run with an admin profile: ADMIN_PROFILE=default ./00-deployer.sh
 # The secret access key goes straight into ~/.aws/credentials; it is never printed.
@@ -55,11 +55,18 @@ else
 fi
 
 # Managed policies, not inline: inline user policies are capped at 2 KB, and one managed policy
-# at 6144 non-whitespace characters, so the rights are split in two files that together make up
-# the deployer: the distribution and edge functions go in the second.
-# ensure_policy <name> <file>: create the policy or add a version, then attach it to the user.
+# at 6144 non-whitespace characters, so the rights are split in files. The two infra/deployer-*
+# files together make up a stage's deployer: the distribution and edge functions go in the second.
+# Each is a template with ${STAGE}; render-policy.sh fills it in, so a policy names only its own
+# stage's resources. stg keeps the original unsuffixed names, which stay attached to the user.
+# prod gets -prod names that are attached to no user: the prod CI role uses them, and no long-lived
+# prod key exists. infra/ops-policy.json (backups, alarms, SNS, metric filters) is prod only.
+# ensure_policy <name> <stage> <file> [attach]: create the policy or add a version, then, if
+# "attach" is given, attach it to the user. The document is passed inline: no temp file, no trap.
 ensure_policy() {
-  local name="$1" doc="file://$ROOT/infra/$2" arn oldest
+  local name="$1" stage="$2" file="$3" attach="${4:-}" doc arn oldest
+  doc="$("$ROOT/scripts/setup-and-deploy/render-policy.sh" "$stage" "$ROOT/infra/$file")" \
+    || die "could not render $file for $stage"
   arn="arn:aws:iam::$account:policy/$name"
   if aws iam get-policy "${admin[@]}" --policy-arn "$arn" >/dev/null 2>&1; then
     # IAM keeps at most 5 versions; drop the oldest non-default one before adding a new one.
@@ -75,11 +82,17 @@ ensure_policy() {
     aws iam create-policy "${admin[@]}" --policy-name "$name" --policy-document "$doc" >/dev/null
     echo "created policy $name"
   fi
-  aws iam attach-user-policy "${admin[@]}" --user-name "$USER_NAME" --policy-arn "$arn"
+  if [ -n "$attach" ]; then
+    aws iam attach-user-policy "${admin[@]}" --user-name "$USER_NAME" --policy-arn "$arn"
+  fi
 }
 # The edge policy first: a rerun that stops after the first call must not leave the deployer without CloudFront rights.
-ensure_policy "$USER_NAME-edge-policy" deployer-policy-edge.json
-ensure_policy "$USER_NAME-policy" deployer-policy.json
+ensure_policy "$USER_NAME-edge-policy" stg deployer-policy-edge.json attach
+ensure_policy "$USER_NAME-policy" stg deployer-policy.json attach
+# prod: not attached to the user.
+ensure_policy "$USER_NAME-edge-policy-prod" prod deployer-policy-edge.json
+ensure_policy "$USER_NAME-policy-prod" prod deployer-policy.json
+ensure_policy "auth-gate-ops-policy-prod" prod ops-policy.json
 
 if aws configure get aws_access_key_id --profile "$USER_NAME" >/dev/null 2>&1; then
   echo "profile $USER_NAME already configured; not creating another access key"

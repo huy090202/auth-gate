@@ -91,8 +91,14 @@ Today `infra/deployer-policy.json` and `infra/deployer-policy-edge.json` grant e
 `auth-gate-*` resource. That reaches prod as well as stg. They become templates with a `${STAGE}`
 placeholder.
 
-**Rendering.** `00-deployer.sh` renders the templates once per stage and applies the results as
-`auth-gate-deployer-policy-<stage>` and `auth-gate-deployer-edge-policy-<stage>`. Each rendered
+**Rendering.** `00-deployer.sh` renders the templates once per stage with
+`scripts/setup-and-deploy/render-policy.sh STAGE FILE` and applies the results. stg keeps the
+existing names `auth-gate-deployer-policy` and `auth-gate-deployer-edge-policy`, which stay
+attached to the deployer user: renaming them would detach the live policies during the rollout.
+Prod's are `auth-gate-deployer-policy-prod` and `auth-gate-deployer-edge-policy-prod`, attached to
+no user (the prod CI role uses them). A third prod-only policy, `auth-gate-ops-policy-prod`
+(`infra/ops-policy.json`), holds the backup, alarm, SNS and metric-filter rights, so that every
+rendered policy stays under 6144 characters. Each rendered
 policy names only its own stage's resources:
 
 - stacks;
@@ -119,7 +125,7 @@ stays account-wide, as it is today. The policy lists each one with its reason.
 | --- | --- | --- |
 | IAM user `auth-gate-deployer` | the stg pair | local profile for manual stg work |
 | Role `ci-auth-gate-deploy` | the stg pair | pushes to `main` (unchanged) |
-| Role `ci-auth-gate-deploy-prod` | the prod pair, plus `dynamodb:CreateBackup`, `ListBackups` and `DeleteBackup` on the prod tables | only `workflow_dispatch` runs in the GitHub Environment `prod`. Its OIDC `sub` has the same ID-carrying form as the stg role's, ending in `:environment:prod` instead of `:ref:refs/heads/main` |
+| Role `ci-auth-gate-deploy-prod` | the prod pair and `auth-gate-ops-policy-prod` (backups, alarms, SNS, metric filters) | only `workflow_dispatch` runs in the GitHub Environment `prod`. Its OIDC `sub` has the same ID-carrying form as the stg role's, ending in `:environment:prod` instead of `:ref:refs/heads/main` |
 
 **Boundary.** The permissions boundary `auth-gate-boundary` stays shared. It caps every role the
 deployer creates, whatever the stage.
