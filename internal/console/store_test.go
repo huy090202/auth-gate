@@ -260,3 +260,28 @@ func TestReplaceSessionNeedsTheOldOne(t *testing.T) {
 		t.Fatalf("a session came back: %v", err)
 	}
 }
+
+// Why: a suspension's audit entry is the record and must never be lost; the last-suspension item
+// is a courtesy that must hold the newest suspension whatever order the writes land in.
+func TestSuspensionsOutOfOrderKeepBothEntriesAndNewestLast(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	target := id.New()
+	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	put := func(at time.Time, reason string) {
+		e := AuditEntry{Username: "u", Action: "tenant-suspend", Target: target, Result: "success", At: at, Detail: map[string]string{"reason": reason}}
+		if err := st.PutAudit(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(base.Add(time.Hour), "newer")
+	put(base, "older")
+	entries, _, err := st.ListAudit(ctx, "2026-11", "")
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("audit entries: %d %v", len(entries), err)
+	}
+	v, err := st.LastSuspension(ctx, "tenant-suspend", target)
+	if err != nil || v == nil || v.Reason != "newer" {
+		t.Fatalf("last suspension: %+v %v", v, err)
+	}
+}

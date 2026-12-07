@@ -49,19 +49,27 @@ cat >"$tmp/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 echo "curl $*" >>"$CALLS"
 body=""
+method=GET
 while [ $# -gt 0 ]; do
   case "$1" in
     --data-binary) body="${2#@}"; shift ;;
     -o) out="$2"; shift ;;
+    -X) method="$2"; shift ;;
   esac
   shift
 done
+if [ "$method" = PATCH ]; then
+  cp "$body" "$PATCH_COPY"
+  echo '{"error":"nope"}' >"$out"
+  printf '%s' "${PATCH_STATUS:-200}"
+  exit 0
+fi
 cp "$body" "$BODY_COPY"
 printf '{"clientId":"new-client-id","accessKey":"%s"}' "$CLIENT_SECRET" >"$out"
 printf 201
 STUB
 chmod +x "$tmp/bin/aws" "$tmp/bin/curl"
-export PATH="$tmp/bin:$PATH" ADMIN_SECRET CLIENT_SECRET CALLS="$tmp/calls" BODY_COPY="$tmp/body"
+export PATH="$tmp/bin:$PATH" ADMIN_SECRET CLIENT_SECRET CALLS="$tmp/calls" BODY_COPY="$tmp/body" PATCH_COPY="$tmp/patch"
 
 fail=0
 ok() { echo "ok - $1"; }
@@ -72,11 +80,12 @@ run() {
   local app="$1" answer="$2"
   shift 2
   : >"$CALLS"
-  rm -f "$BODY_COPY"
+  rm -f "$BODY_COPY" "$PATCH_COPY"
   rc=0
   printf '%s\n' "$answer" | bash "$tmp/tree/scripts/$app/register-client.sh" "$@" >"$tmp/out" 2>&1 || rc=$?
 }
-posts() { grep -c '^curl ' "$CALLS" || true; }
+posts() { grep -c '^curl .*-X POST' "$CALLS" || true; }
+patches() { grep -c '^curl .*-X PATCH' "$CALLS" || true; }
 puts() { grep -c 'ssm put-parameter' "$CALLS" || true; }
 
 for app in console portal; do
@@ -99,6 +108,10 @@ for app in console portal; do
     && grep -q -e '--overwrite' <<<"$(grep 'ssm put-parameter' "$CALLS")" \
     && [ "$(jq -r .rpId "$BODY_COPY")" = "$host.authgatehq.com" ] \
     && [ "$(jq -r '.origins[0]' "$BODY_COPY")" = "https://$host.authgatehq.com" ] \
+    && [ "$(patches)" -eq 1 ] && [ "$(jq -c . "$PATCH_COPY")" = '{"rateLimit":{"burst":1000,"perSecond":500}}' ] \
+    && [ "$(grep -n -e '-X POST' "$CALLS" | cut -d: -f1)" -lt "$(grep -n -e '-X PATCH' "$CALLS" | cut -d: -f1)" ] \
+    && grep -q -e 'api/clients/new-client-id' "$CALLS" \
+    && [ "$(jq 'has("rateLimit")' "$BODY_COPY")" = false ] \
     && grep -q "disable the old client old-client-id in the Console" "$tmp/out" \
     && grep -q "AUTHGATE_CLIENT_ID=new-client-id" "$tmp/out"; then
     ok "$app: --replace with the exact answer: one POST (right rpId, origin), one overwrite, old id printed"
@@ -106,6 +119,12 @@ for app in console portal; do
   if ! grep -q -e "$ADMIN_SECRET" -e "$CLIENT_SECRET" "$CALLS" "$tmp/out"; then
     ok "$app: neither key appears in any argv or in the output"
   else nok "$app: a secret leaked"; cat "$CALLS"; fi
+
+  PATCH_STATUS=500 run "$app" "replace $stack" stg --replace
+  if [ "$rc" -ne 0 ] && [ "$(posts)" -eq 1 ] && [ "$(puts)" -eq 1 ] && grep -q "raise-app-limits.sh" "$tmp/out" \
+    && grep -q "the client exists" "$tmp/out"; then
+    ok "$app: a failed PATCH exits non-zero after the key is stored and names raise-app-limits.sh"
+  else nok "$app: failed PATCH (rc=$rc)"; cat "$tmp/out"; fi
 
   export HOST="d111.cloudfront.net"
   run "$app" "replace $stack" stg --replace

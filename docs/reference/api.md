@@ -70,6 +70,7 @@ until it first creates a client or an operator changes it; then it has the defau
 
 | Route | What it does |
 | --- | --- |
+| `GET /api/owners?ids=<id>,<id>` | The owners of 1 to 50 tenants in one batched read: `{"owners":[...]}`, each in the shape below, one per id, in the order given (a repeated id answers at each position). A tenant with no owner item has the defaults, exactly as `GET /api/owners/{tenantId}` does. A malformed id, no ids or more than 50 answer `400 {"error":"invalid_id"}`. |
 | `GET /api/owners/{tenantId}` | `clientCount`, `clientQuota` (default 5) and `suspendedAt` when set. |
 | `PATCH /api/owners/{tenantId}` | Set `clientQuota`, 0 to 1000. Below the current count, existing clients stay and creates are refused; 0 freezes creation. |
 | `POST /api/owners/{tenantId}/suspend` | Refuse the tenant's creates and portal writes, and stop its keys. |

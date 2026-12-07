@@ -10,6 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 
+	"github.com/huy090202/auth-gate/internal/platform/dynamo/dynamotest"
 	"github.com/huy090202/auth-gate/internal/platform/id"
 )
 
@@ -286,5 +287,25 @@ func TestSetRoleRefusesAStaleTargetRole(t *testing.T) {
 	}
 	if m, err := st.GetMembership(ctx, tn.ID, b.ID); err != nil || m.Role != RoleOwner {
 		t.Fatalf("stored = %+v, err %v; want owner", m, err)
+	}
+}
+
+// Why: ListMembers read each member's profile in turn; one Query and one batch must serve any size of org.
+func TestListMembersOneBatch(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	o := mkUser(t, st, "o@x.com")
+	tn := mkOrg(t, st, o)
+	for i := range 4 {
+		addMember(t, st, tn.ID, mkUser(t, st, "m"+string(rune('a'+i))+"@x.com"), RoleMember)
+	}
+	db, c := dynamotest.Counting(t, st.DB)
+	st.DB = db
+	ms, err := st.ListMembers(ctx, tn.ID)
+	if err != nil || len(ms) != 5 || ms[0].UserID != o.ID || ms[0].Email != "o@x.com" {
+		t.Fatalf("members = %+v, err %v", ms, err)
+	}
+	if c.Total() != 2 || c.Count("Query") != 1 || c.Count("BatchGetItem") != 1 {
+		t.Fatalf("calls: total %d, query %d, batch %d", c.Total(), c.Count("Query"), c.Count("BatchGetItem"))
 	}
 }

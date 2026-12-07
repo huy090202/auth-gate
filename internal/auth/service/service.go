@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	gowa "github.com/go-webauthn/webauthn/webauthn"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/huy090202/auth-gate/internal/auth/challenge"
 	"github.com/huy090202/auth-gate/internal/auth/client"
@@ -107,28 +108,16 @@ func (s *Service) ListFactors(ctx context.Context, c client.Client, subjectID st
 	if err := validateIDs(subjectID); err != nil {
 		return FactorsView{}, err
 	}
-	view := FactorsView{WebAuthn: []CredentialView{}}
-	_, err := s.Factors.GetPIN(ctx, c.ID, subjectID)
-	switch {
-	case err == nil:
-		view.PIN = true
-	case !errors.Is(err, factor.ErrNotFound):
-		return FactorsView{}, err
-	}
-	creds, err := s.Factors.ListCredentials(ctx, c.ID, subjectID)
+	sub, err := s.Factors.Subject(ctx, c.ID, subjectID)
 	if err != nil {
 		return FactorsView{}, err
 	}
-	for _, cr := range creds {
+	view := FactorsView{PIN: sub.HasPIN, WebAuthn: []CredentialView{}, RecoveryCodesLeft: sub.Recovery.Left}
+	for _, cr := range sub.Credentials {
 		view.WebAuthn = append(view.WebAuthn, CredentialView{
 			CredentialID: cr.ID, CreatedAt: cr.CreatedAt, LastUsedAt: cr.LastUsedAt,
 		})
 	}
-	left, err := s.Factors.CountRecoveryCodes(ctx, c.ID, subjectID)
-	if err != nil {
-		return FactorsView{}, err
-	}
-	view.RecoveryCodesLeft = left
 	return view, nil
 }
 
@@ -283,14 +272,11 @@ func (s *Service) VerifyPIN(ctx context.Context, c client.Client, challengeID, p
 		}
 		return Token{}, VerificationFailed{AttemptsRemaining: ch.MaxAttempts - ch.Attempts}
 	}
-	if err := s.Challenges.Complete(ctx, c.ID, ch.ID, now); err != nil {
-		return Token{}, err
+	var reset func(context.Context) error
+	if rec.FailedCount != 0 || rec.LockedUntil != nil {
+		reset = func(ctx context.Context) error { return s.Factors.ResetPINFailures(ctx, c.ID, ch.SubjectID) }
 	}
-	// The challenge is consumed; a failed reset must not cost the caller the token.
-	if err := s.Factors.ResetPINFailures(ctx, c.ID, ch.SubjectID); err != nil {
-		slog.Error("reset pin failures", "client", c.ID, "err", err)
-	}
-	return s.issue(ctx, c, ch, now)
+	return s.finish(ctx, c, ch, now, reset, "reset pin failures")
 }
 
 // VerifyRecoveryCode spends one attempt on the challenge and, on a correct unused code,
@@ -336,20 +322,12 @@ func (s *Service) VerifyRecoveryCode(ctx context.Context, c client.Client, chall
 	// The code is spent. If Complete or issue fails from here on, the caller gets an error and
 	// the code stays spent; the subject keeps the other codes. We do not put it back: a re-put
 	// could resurrect a code across a regeneration.
-	if err := s.Challenges.Complete(ctx, c.ID, ch.ID, now); err != nil {
-		return Token{}, 0, err
+	var reset func(context.Context) error
+	if st.FailedCount != 0 || st.LockedUntil != nil {
+		reset = func(ctx context.Context) error { return s.Factors.ResetRecoveryFailures(ctx, c.ID, ch.SubjectID) }
 	}
-	if err := s.Factors.ResetRecoveryFailures(ctx, c.ID, ch.SubjectID); err != nil {
-		slog.Error("reset recovery failures", "client", c.ID, "err", err)
-	}
-	// Best value if the re-read fails: the count read before use, minus the code just spent.
 	left := st.Left - 1
-	if after, err := s.Factors.RecoveryState(ctx, c.ID, ch.SubjectID); err != nil {
-		slog.Error("recovery state after use", "client", c.ID, "err", err)
-	} else {
-		left = after.Left
-	}
-	tok, err := s.issue(ctx, c, ch, now)
+	tok, err := s.finish(ctx, c, ch, now, reset, "reset recovery failures")
 	if err != nil {
 		return Token{}, 0, err
 	}
@@ -392,14 +370,10 @@ func (s *Service) VerifyWebAuthn(ctx context.Context, c client.Client, challenge
 	if err != nil || cred.Authenticator.CloneWarning {
 		return Token{}, failed
 	}
-	if err := s.Challenges.Complete(ctx, c.ID, ch.ID, now); err != nil {
-		return Token{}, err
+	use := func(ctx context.Context) error {
+		return s.Factors.UpdateCredentialUse(ctx, c.ID, ch.SubjectID, webauthn.EncodeID(cred.ID), cred.Authenticator.SignCount, cred.Flags.BackupState, now)
 	}
-	// The challenge is consumed; a failed use update must not cost the caller the token.
-	if err := s.Factors.UpdateCredentialUse(ctx, c.ID, ch.SubjectID, webauthn.EncodeID(cred.ID), cred.Authenticator.SignCount, cred.Flags.BackupState, now); err != nil {
-		slog.Error("update credential use", "client", c.ID, "err", err)
-	}
-	return s.issue(ctx, c, ch, now)
+	return s.finish(ctx, c, ch, now, use, "update credential use")
 }
 
 // BeginRegistration opens a five-minute passkey registration. The subject's
@@ -482,6 +456,43 @@ func (s *Service) DeleteCredential(ctx context.Context, c client.Client, subject
 		return err
 	}
 	return s.Factors.DeleteCredential(ctx, c.ID, subjectID, credentialID)
+}
+
+// finish runs the tail of a correct verify concurrently: it completes the challenge, runs side
+// (a bookkeeping write; nil for none) and signs the token. The token is released only when
+// Complete succeeded, so one challenge still yields at most one token. A side error is logged
+// and never costs the caller the token. side gets a context detached from cancellation, so a
+// caller that goes away once the challenge is consumed does not cut the write.
+func (s *Service) finish(ctx context.Context, c client.Client, ch challenge.Challenge, now time.Time, side func(context.Context) error, sideName string) (Token, error) {
+	var (
+		g                     errgroup.Group
+		tok                   Token
+		completeErr, issueErr error
+	)
+	g.Go(func() error {
+		completeErr = s.Challenges.Complete(ctx, c.ID, ch.ID, now)
+		return nil
+	})
+	if side != nil {
+		g.Go(func() error {
+			if err := side(context.WithoutCancel(ctx)); err != nil {
+				slog.Error(sideName, "client", c.ID, "err", err)
+			}
+			return nil
+		})
+	}
+	g.Go(func() error {
+		tok, issueErr = s.issue(ctx, c, ch, now)
+		return nil
+	})
+	_ = g.Wait()
+	if completeErr != nil {
+		return Token{}, completeErr
+	}
+	if issueErr != nil {
+		return Token{}, issueErr
+	}
+	return tok, nil
 }
 
 func (s *Service) issue(ctx context.Context, c client.Client, ch challenge.Challenge, now time.Time) (Token, error) {
@@ -592,6 +603,18 @@ func (s *Service) GetOwner(ctx context.Context, tenantID string) (client.Owner, 
 		return client.Owner{}, err
 	}
 	return s.Clients.GetOwner(ctx, tenantID)
+}
+
+// GetOwners returns the counters of up to 50 tenants, one per id in the order given;
+// a tenant with no owner item has the defaults. A tenant id that is not a canonical ULID is id.ErrInvalid; a count
+// outside 1 to 50 is client.ErrInvalid.
+func (s *Service) GetOwners(ctx context.Context, ids []string) ([]client.Owner, error) {
+	for _, t := range ids {
+		if err := id.ValidateULID(t); err != nil {
+			return nil, err
+		}
+	}
+	return s.Clients.GetOwners(ctx, ids)
 }
 
 // SetQuota sets how many clients a tenant may own.

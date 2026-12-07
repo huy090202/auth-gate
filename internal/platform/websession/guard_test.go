@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,8 +40,8 @@ func newGuardEnv(t *testing.T) *guardEnv {
 			ep, ok := e.acc.epoch[id]
 			return id, ep, ok && !e.acc.refused[id], nil
 		},
-		Limit: func(_ context.Context, _ Session, acct any) error {
-			e.acc.spent = append(e.acc.spent, acct.(string))
+		Limit: func(_ context.Context, x Session) error {
+			e.acc.spent = append(e.acc.spent, x.Extra["acct"])
 			if e.acc.limited {
 				return &webapi.Error{Status: http.StatusTooManyRequests, Code: "rate_limited", RetryAfter: 1}
 			}
@@ -132,7 +133,7 @@ func TestGuardStageAndRefusalRules(t *testing.T) {
 
 // Why: every session that passed the account checks spends its account's bucket, whatever its stage and even when
 // the route refuses that stage, so a half or enrolling session cannot call the guarded routes without a limit.
-// A session refused before that (no account, moved epoch) spends nothing.
+// Limit runs while the account loads, so a session whose account is refused has spent too.
 func TestGuardLimitsEveryStage(t *testing.T) {
 	e := newGuardEnv(t)
 	half, enroll, full := e.start(t, "h", StageHalf), e.start(t, "e", StageEnroll), e.start(t, "f", StageFull)
@@ -149,8 +150,8 @@ func TestGuardLimitsEveryStage(t *testing.T) {
 	gone := e.start(t, "g", StageFull)
 	e.acc.refused["g"] = true
 	e.call(gone, StageFull)
-	if got := strings.Join(e.acc.spent, ","); got != "h,e,f,f" {
-		t.Fatalf("a refused account spent: %s", got)
+	if got := strings.Join(e.acc.spent, ","); got != "h,e,f,f,g" {
+		t.Fatalf("spent = %s, want h,e,f,f,g", got)
 	}
 
 	e.acc.limited = true
@@ -162,5 +163,84 @@ func TestGuardLimitsEveryStage(t *testing.T) {
 	}
 	if e.hits != hits {
 		t.Fatal("a limited request reached the handler")
+	}
+}
+
+// Why: Limit runs beside Load, so a limiter's 429 must not hide a refusal: an account Load refuses ends the
+// session (cookie cleared, 401) whatever the limiter said, and an error from Load wins over one from Limit.
+func TestGuardRefusedAccountWinsOverLimit(t *testing.T) {
+	e := newGuardEnv(t)
+	e.acc.limited = true
+	ck := e.start(t, "r", StageFull)
+	e.acc.refused["r"] = true
+	h := e.g.Middleware([]string{"acct"}, StageFull)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a refused account reached the handler")
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.AddCookie(&http.Cookie{Name: "s", Value: ck, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("refused account with a limited limiter = %d, want 401", rec.Code)
+	}
+	var cleared bool
+	for _, c := range rec.Result().Cookies() {
+		cleared = cleared || (c.Name == "s" && c.MaxAge < 0)
+	}
+	if !cleared {
+		t.Fatal("the cookie was not cleared")
+	}
+
+	boom := &webapi.Error{Status: http.StatusServiceUnavailable, Code: "unavailable"}
+	e.g.Load = func(context.Context, Session) (any, int, bool, error) { return nil, 0, false, boom }
+	if st, code := e.call(e.start(t, "q", StageFull), StageFull); st != 503 || code != "unavailable" {
+		t.Fatalf("Load error with a limited limiter = %d %q", st, code)
+	}
+}
+
+// Why: Load and Limit are independent reads; the point of running them together is that a request costs the
+// slower of the two, not their sum. Each hook waits for the other to have started, so a sequential guard times out.
+func TestGuardLimitAndLoadOverlap(t *testing.T) {
+	e := newGuardEnv(t)
+	load, limit := e.g.Load, e.g.Limit
+	meet := rendezvous(2)
+	var missed atomic.Int32
+	e.g.Load = func(ctx context.Context, x Session) (any, int, bool, error) {
+		if !meet() {
+			missed.Add(1)
+		}
+		return load(ctx, x)
+	}
+	e.g.Limit = func(ctx context.Context, x Session) error {
+		if !meet() {
+			missed.Add(1)
+		}
+		return limit(ctx, x)
+	}
+	ck := e.start(t, "a", StageFull)
+	if st, _ := e.call(ck, StageFull); st != 204 {
+		t.Fatalf("status = %d", st)
+	}
+	if missed.Load() != 0 {
+		t.Fatal("Load and Limit did not run at the same time")
+	}
+}
+
+// rendezvous returns a function each of n callers calls once: it returns true when all n have arrived, false
+// after 2 s. Code that runs the callers one after the other never gets there, so overlap is proved without a
+// time budget.
+func rendezvous(n int32) func() bool {
+	var arrived atomic.Int32
+	all := make(chan struct{})
+	return func() bool {
+		if arrived.Add(1) == n {
+			close(all)
+		}
+		select {
+		case <-all:
+			return true
+		case <-time.After(2 * time.Second):
+			return false
+		}
 	}
 }

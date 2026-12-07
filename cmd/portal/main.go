@@ -45,7 +45,7 @@ func main() {
 		}
 	}
 
-	httpc := &http.Client{Timeout: authgate.Timeout}
+	httpc := authgate.NewHTTPClient()
 	deps := portal.Deps{
 		Config:    cfg,
 		DB:        db,
@@ -56,6 +56,7 @@ func main() {
 	}
 	site := mail.Site{BaseURL: cfg.PublicBaseURL, Support: cfg.SupportEmail}
 	var awsCfg aws.Config
+	var secrets []string
 	var devAvatars *avatar.Dir
 	if cfg.Dev {
 		deps.AuthGate = &authgate.Client{BaseURL: cfg.AuthGateBaseURL, ClientKey: cfg.ClientKey, PortalKey: cfg.PortalKey, HTTP: httpc}
@@ -72,17 +73,19 @@ func main() {
 		if err != nil {
 			log.Fatalf("load aws config: %v", err)
 		}
+		// Every parameter is read at once, with one client.
+		secrets = mustSecrets(ctx, ssmx.NewReader(awsCfg),
+			cfg.ClientKeyParam, cfg.PortalKeyParam, cfg.TurnstileSecretParam, cfg.OperatorKeyParam, cfg.OriginVerifyParam)
 		deps.AuthGate = &authgate.Client{
-			BaseURL: cfg.AuthGateBaseURL, ClientKey: mustSecret(ctx, awsCfg, cfg.ClientKeyParam),
-			PortalKey: mustSecret(ctx, awsCfg, cfg.PortalKeyParam), HTTP: httpc,
+			BaseURL: cfg.AuthGateBaseURL, ClientKey: secrets[0], PortalKey: secrets[1], HTTP: httpc,
 		}
-		deps.Turnstile = turnstile.NewClient(mustSecret(ctx, awsCfg, cfg.TurnstileSecretParam))
+		deps.Turnstile = turnstile.NewClient(secrets[2])
 		deps.Mail = mail.NewSES(sesv2.NewFromConfig(awsCfg), cfg.EmailFrom, site)
 		s3c := s3.NewFromConfig(awsCfg)
 		deps.Avatars = avatar.NewS3(s3c, s3.NewPresignClient(s3c), cfg.AvatarBucket)
 	}
 	if !cfg.Dev {
-		cfg.OperatorKey = mustSecret(ctx, awsCfg, cfg.OperatorKeyParam)
+		cfg.OperatorKey = secrets[3]
 		deps.Config = cfg
 	}
 	h := portal.New(deps)
@@ -97,20 +100,17 @@ func main() {
 	}
 
 	// Only requests that came through CloudFront carry the shared origin secret.
-	verify := mustSecret(ctx, awsCfg, cfg.OriginVerifyParam)
-	h = httpx.RequireKey("x-origin-verify", httpx.StaticKey(verify))(h)
+	h = httpx.RequireKey("x-origin-verify", httpx.StaticKey(secrets[4]))(h)
 	// A Function URL sends the API Gateway v2 (HTTP API) payload.
 	lambda.Start(httpadapter.NewV2(h).ProxyWithContext)
 }
 
-// mustSecret reads an SSM parameter at cold start; an empty value is fatal.
-func mustSecret(ctx context.Context, awsCfg aws.Config, name string) string {
-	v, err := ssmx.GetSecureString(ctx, awsCfg, name)
+// mustSecrets reads SSM parameters at cold start, concurrently, in the order
+// given; a failure or an empty value is fatal.
+func mustSecrets(ctx context.Context, r *ssmx.Reader, names ...string) []string {
+	v, err := r.GetAll(ctx, names...)
 	if err != nil {
 		log.Fatal(err)
-	}
-	if v == "" {
-		log.Fatalf("ssm parameter %s is empty", name)
 	}
 	return v
 }

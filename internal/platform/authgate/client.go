@@ -68,6 +68,15 @@ const maxBody = 1 << 20
 // how late a sent write can land.
 const Timeout = 10 * time.Second
 
+// NewHTTPClient is the HTTP client the Portal and the Console use for AuthGate: the
+// default transport, but keeping 16 idle connections per host so concurrent calls
+// to the one AuthGate host reuse connections.
+func NewHTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = 16
+	return &http.Client{Timeout: Timeout, Transport: tr}
+}
+
 // rolePath adds the role prefix when base is a local address, as `make dev`
 // serves the three roles on one port. It mirrors cmd/smoke.
 func rolePath(base, path string) string {
@@ -315,6 +324,12 @@ func (c *Client) ListClientsOwned(ctx context.Context, tenantID, cursor string) 
 // GetOwner returns a tenant's counters; a tenant that never created a client has the defaults.
 func (c *Client) GetOwner(ctx context.Context, tenantID string) (json.RawMessage, error) {
 	return c.admin(ctx, http.MethodGet, "/api/owners/"+seg(tenantID), nil)
+}
+
+// GetOwners returns the counters of up to 50 tenants in one call, as {"owners":[...]}.
+// There is one owner per id, in order; a tenant with no owner item has the defaults.
+func (c *Client) GetOwners(ctx context.Context, tenantIDs []string) (json.RawMessage, error) {
+	return c.admin(ctx, http.MethodGet, "/api/owners?ids="+strings.Join(tenantIDs, ","), nil)
 }
 
 // SetClientQuota sets how many clients a tenant may own.

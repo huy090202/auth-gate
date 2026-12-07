@@ -363,6 +363,32 @@ func (st *Store) GetUser(ctx context.Context, userID string) (User, error) {
 	return decodeUser(out.Item)
 }
 
+// GetUsers reads accounts in one batch. A missing account, and an unverified
+// one past its ttl, is absent from the map.
+func (st *Store) GetUsers(ctx context.Context, ids []string) (map[string]User, error) {
+	keys := make([]item, 0, len(ids))
+	for _, id := range ids {
+		keys = append(keys, userKey(id))
+	}
+	items, err := dynamo.BatchGet(ctx, st.DB, st.Table, keys, "")
+	if err != nil {
+		return nil, fmt.Errorf("get users: %w", err)
+	}
+	out := make(map[string]User, len(items))
+	now := st.now()
+	for _, it := range items {
+		if expired(it, now) {
+			continue
+		}
+		u, err := decodeUser(it)
+		if err != nil {
+			return nil, err
+		}
+		out[u.ID] = u
+	}
+	return out, nil
+}
+
 // GetUserByEmail finds an account by address, after normalising it.
 func (st *Store) GetUserByEmail(ctx context.Context, email string) (User, error) {
 	out, err := st.DB.GetItem(ctx, &dynamodb.GetItemInput{
@@ -680,18 +706,9 @@ func (st *Store) ListMemberships(ctx context.Context, userID string) ([]Membersh
 	}
 }
 
-// GetTenant reads a workspace; an absent one gives ErrTenantNotFound.
-func (st *Store) GetTenant(ctx context.Context, tenantID string) (Tenant, error) {
-	out, err := st.DB.GetItem(ctx, &dynamodb.GetItemInput{
-		TableName: aws.String(st.Table), Key: tenantKey(tenantID), ConsistentRead: aws.Bool(true),
-	})
-	if err != nil {
-		return Tenant{}, fmt.Errorf("get tenant: %w", err)
-	}
-	if out.Item == nil {
-		return Tenant{}, ErrTenantNotFound
-	}
-	it := out.Item
+// decodeTenant reads a tenant item; the id comes from the item's key.
+func decodeTenant(it item) (Tenant, error) {
+	tenantID := strings.TrimPrefix(getS(it, "pk"), "TENANT#")
 	t := Tenant{ID: tenantID, Kind: getS(it, "kind"), Name: getS(it, "name"), CreatedBy: getS(it, "createdBy"),
 		Counts: OrgCounts{Members: getN(it, "memberCount"), Owners: getN(it, "ownerCount"), Invites: getN(it, "inviteCount")}}
 	var terr error
@@ -707,6 +724,41 @@ func (st *Store) GetTenant(ctx context.Context, tenantID string) (Tenant, error)
 		return Tenant{}, terr
 	}
 	return t, nil
+}
+
+// GetTenants reads workspaces in one batch. A missing one is absent from the map.
+func (st *Store) GetTenants(ctx context.Context, ids []string) (map[string]Tenant, error) {
+	keys := make([]item, 0, len(ids))
+	for _, id := range ids {
+		keys = append(keys, tenantKey(id))
+	}
+	items, err := dynamo.BatchGet(ctx, st.DB, st.Table, keys, "")
+	if err != nil {
+		return nil, fmt.Errorf("get tenants: %w", err)
+	}
+	out := make(map[string]Tenant, len(items))
+	for _, it := range items {
+		t, err := decodeTenant(it)
+		if err != nil {
+			return nil, err
+		}
+		out[t.ID] = t
+	}
+	return out, nil
+}
+
+// GetTenant reads a workspace; an absent one gives ErrTenantNotFound.
+func (st *Store) GetTenant(ctx context.Context, tenantID string) (Tenant, error) {
+	out, err := st.DB.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: aws.String(st.Table), Key: tenantKey(tenantID), ConsistentRead: aws.Bool(true),
+	})
+	if err != nil {
+		return Tenant{}, fmt.Errorf("get tenant: %w", err)
+	}
+	if out.Item == nil {
+		return Tenant{}, ErrTenantNotFound
+	}
+	return decodeTenant(out.Item)
 }
 
 // ErrTenantNotFound means the workspace does not exist.

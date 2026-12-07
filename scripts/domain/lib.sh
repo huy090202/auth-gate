@@ -3,12 +3,16 @@
 #
 # The caller has already sourced scripts/setup-and-deploy/lib.sh, which provides STAGE, REGION
 # and die(). This file uses the ambient AWS_PROFILE or credentials (the deployer, in CI too),
-# never ADMIN_PROFILE, and defines only the two functions below.
+# never ADMIN_PROFILE, and defines the functions below.
 #
 #   domain_config   sets DOMAIN and CERT_ARN from SSM. With no `domain` parameter both are
 #                   empty (deploy on the CloudFront address). With one, dies unless the
 #                   certificate-arn parameter exists and that ACM certificate is ISSUED.
 #   app_host PREFIX echoes PREFIX.DOMAIN, or DOMAIN for an empty prefix.
+#   set_app_rate_limit API CLIENT_ID HEADERS_FILE TMPDIR
+#                   PATCHes the app client to burst 1000 and 500 a second (create ignores the
+#                   field). The admin key header comes from HEADERS_FILE, never argv. Dies when
+#                   the PATCH fails; the client then exists, so the message names the retry.
 
 # _domain_param NAME: prints the value of /credo/auth-gate/$STAGE/NAME, or nothing when the
 # parameter does not exist. Any other failure dies.
@@ -48,4 +52,13 @@ domain_config() {
 
 app_host() {
   if [ -n "${1:-}" ]; then echo "$1.$DOMAIN"; else echo "$DOMAIN"; fi
+}
+
+set_app_rate_limit() {
+  local api="$1" client_id="$2" headers="$3" dir="$4" status
+  printf '%s' '{"rateLimit":{"burst":1000,"perSecond":500}}' >"$dir/limit-body"
+  status="$(curl -sS --connect-timeout 5 --max-time 30 -o "$dir/limit-resp" -w '%{http_code}' -X PATCH "$api/api/clients/$client_id" \
+    -H @"$headers" -H 'content-type: application/json' \
+    --data-binary @"$dir/limit-body")" || status="network error"
+  [[ "$status" == 200 ]] || die "the client exists and its key is stored, but its rate limit is still the default (PATCH -> $status). Run: ADMIN_PROFILE=default STAGE=$STAGE scripts/perf/raise-app-limits.sh"
 }

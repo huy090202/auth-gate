@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -224,15 +225,24 @@ func (s *dynamoStore) GetCredential(ctx context.Context, clientID, subjectID, cr
 
 func (s *dynamoStore) UpdateCredentialUse(ctx context.Context, clientID, subjectID, credentialID string, signCount uint32, backupState bool, now time.Time) error {
 	_, err := s.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
-		TableName:                 aws.String(s.table),
-		Key:                       credKey(clientID, subjectID, credentialID),
-		UpdateExpression:          aws.String("SET signCount = :sc, backupState = :bs, lastUsedAt = :at"),
-		ConditionExpression:       aws.String("attribute_exists(pk)"),
-		ExpressionAttributeValues: map[string]types.AttributeValue{":sc": num(int64(signCount)), ":bs": &types.AttributeValueMemberBOOL{Value: backupState}, ":at": ts(now)},
+		TableName:        aws.String(s.table),
+		Key:              credKey(clientID, subjectID, credentialID),
+		UpdateExpression: aws.String("SET signCount = :sc, backupState = :bs, lastUsedAt = :at"),
+		// The count never goes down: a caller that lost a verify race may write after the
+		// winner. An authenticator without a counter reports 0 and always writes.
+		ConditionExpression: aws.String("attribute_exists(pk) AND (signCount < :sc OR :sc = :zero)"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{
+			":sc": num(int64(signCount)), ":zero": num(0),
+			":bs": &types.AttributeValueMemberBOOL{Value: backupState}, ":at": ts(now),
+		},
+		ReturnValuesOnConditionCheckFailure: types.ReturnValuesOnConditionCheckFailureAllOld,
 	})
 	if err != nil {
 		var cond *types.ConditionalCheckFailedException
 		if errors.As(err, &cond) {
+			if len(cond.Item) > 0 {
+				return nil // stale: a higher count is already stored
+			}
 			return ErrNotFound
 		}
 		return fmt.Errorf("update credential use: %w", err)
@@ -404,23 +414,77 @@ func (s *dynamoStore) CountRecoveryCodes(ctx context.Context, clientID, subjectI
 
 func (s *dynamoStore) RecoveryState(ctx context.Context, clientID, subjectID string) (RecoveryState, error) {
 	var st RecoveryState
-	left, err := s.CountRecoveryCodes(ctx, clientID, subjectID)
-	if err != nil {
-		return RecoveryState{}, fmt.Errorf("recovery state: %w", err)
-	}
-	st.Left = left
-	meta, err := s.c.GetItem(ctx, &dynamodb.GetItemInput{TableName: aws.String(s.table), Key: rcMetaKey(clientID, subjectID), ConsistentRead: aws.Bool(true)})
-	if err != nil {
-		return RecoveryState{}, fmt.Errorf("recovery state: read meta: %w", err)
-	}
-	if meta.Item == nil {
-		return st, nil
-	}
-	st.FailedCount = int(getN(meta.Item, "failedCount"))
-	if st.LockedUntil, err = getTimePtr(meta.Item, "lockedUntil"); err != nil {
-		return RecoveryState{}, fmt.Errorf("recovery state: %w", err)
+	// begins_with "RC" matches both RC#<hash> and RCMETA; one Query reads both.
+	p := dynamodb.NewQueryPaginator(s.c, &dynamodb.QueryInput{
+		TableName:                 aws.String(s.table),
+		KeyConditionExpression:    aws.String("pk = :pk AND begins_with(sk, :rc)"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":pk": str(subjectPK(clientID, subjectID)), ":rc": str("RC")},
+		ProjectionExpression:      aws.String("sk, failedCount, lockedUntil"),
+		ConsistentRead:            aws.Bool(true),
+	})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return RecoveryState{}, fmt.Errorf("recovery state: %w", err)
+		}
+		for _, it := range page.Items {
+			if err := st.addItem(it); err != nil {
+				return RecoveryState{}, fmt.Errorf("recovery state: %w", err)
+			}
+		}
 	}
 	return st, nil
+}
+
+// addItem folds one RC# or RCMETA item into the state; other items are ignored.
+func (st *RecoveryState) addItem(it map[string]types.AttributeValue) error {
+	sk := getS(it, "sk")
+	switch {
+	case sk == "RCMETA":
+		st.FailedCount = int(getN(it, "failedCount"))
+		locked, err := getTimePtr(it, "lockedUntil")
+		if err != nil {
+			return err
+		}
+		st.LockedUntil = locked
+	case strings.HasPrefix(sk, "RC#"):
+		st.Left++
+	}
+	return nil
+}
+
+func (s *dynamoStore) Subject(ctx context.Context, clientID, subjectID string) (SubjectFactors, error) {
+	out := SubjectFactors{Credentials: []Credential{}}
+	p := dynamodb.NewQueryPaginator(s.c, &dynamodb.QueryInput{
+		TableName:                 aws.String(s.table),
+		KeyConditionExpression:    aws.String("pk = :pk"),
+		ExpressionAttributeValues: map[string]types.AttributeValue{":pk": str(subjectPK(clientID, subjectID))},
+		ConsistentRead:            aws.Bool(true),
+	})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return SubjectFactors{}, fmt.Errorf("subject factors: %w", err)
+		}
+		for _, it := range page.Items {
+			sk := getS(it, "sk")
+			switch {
+			case sk == "PIN":
+				out.HasPIN = true
+			case strings.HasPrefix(sk, "WA#"):
+				c, err := credFromItem(it)
+				if err != nil {
+					return SubjectFactors{}, err
+				}
+				out.Credentials = append(out.Credentials, c)
+			default:
+				if err := out.Recovery.addItem(it); err != nil {
+					return SubjectFactors{}, fmt.Errorf("subject factors: %w", err)
+				}
+			}
+		}
+	}
+	return out, nil
 }
 
 func (s *dynamoStore) RecordRecoveryFailure(ctx context.Context, clientID, subjectID string, maxAttempts int, lockout time.Duration, now time.Time) (int, *time.Time, error) {

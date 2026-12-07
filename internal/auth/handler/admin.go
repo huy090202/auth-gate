@@ -30,6 +30,7 @@ func NewAdmin(svc *service.Service, adminKey string) http.Handler {
 	mux.HandleFunc("DELETE /api/clients/{id}/keys/previous", h.revokePrevious)
 	mux.HandleFunc("DELETE /api/clients/{id}/subjects/{subjectId}", h.purge)
 	mux.HandleFunc("DELETE /api/clients/{id}", h.delete)
+	mux.HandleFunc("GET /api/owners", h.getOwners)
 	mux.HandleFunc("GET /api/owners/{tenantId}", h.getOwner)
 	mux.HandleFunc("PATCH /api/owners/{tenantId}", h.patchOwner)
 	mux.HandleFunc("POST /api/owners/{tenantId}/suspend", h.suspendOwner)

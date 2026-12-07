@@ -538,3 +538,50 @@ func TestMeasureDefaults(t *testing.T) {
 		time.Sleep(2500 * time.Millisecond)
 	}
 }
+
+// TestAllowPrefetchedMatchesAllow runs the burst-and-refill scenario on two keys,
+// one through Allow and one through AllowPrefetched with a fresh Prefetch per call.
+// The decisions must be the same, and the prefetch must replace Allow's first
+// read rather than add one: every prefetched call makes exactly one GetItem.
+func TestAllowPrefetchedMatchesAllow(t *testing.T) {
+	base, table := dynamotest.NewTable(t)
+	db, counter := dynamotest.Counting(t, base)
+	clk := &clock{t: t0}
+	l := &Limiter{DB: db, Table: table, Now: clk.now}
+	s := Settings{Burst: 2, PerSecond: 0.5}
+	ctx := context.Background()
+
+	step := func(i int) {
+		t.Helper()
+		want := l.Allow(ctx, "plain", s)
+		counter.Reset()
+		got := l.AllowPrefetched(ctx, "pre", s, l.Prefetch(ctx, "pre"))
+		if got != want {
+			t.Fatalf("call %d: AllowPrefetched = %+v, Allow = %+v", i, got, want)
+		}
+		if n := counter.Count("GetItem"); n != 1 {
+			t.Fatalf("call %d: %d GetItem calls, want 1", i, n)
+		}
+	}
+	for i := 0; i < 3; i++ { // burst 2: allowed, allowed, denied with RetryAfter 2
+		step(i)
+	}
+	clk.add(4 * time.Second) // refills both tokens
+	for i := 3; i < 6; i++ {
+		step(i)
+	}
+	if got, want := numAttr(t, item(t, l, "pre"), "tokens"), numAttr(t, item(t, l, "plain"), "tokens"); got != want {
+		t.Fatalf("stored tokens: prefetched %v, plain %v", got, want)
+	}
+}
+
+func TestAllowPrefetchedNilIsAllow(t *testing.T) {
+	l, _ := newLimiter(t)
+	s := Settings{Burst: 1, PerSecond: 0.5}
+	if d := l.AllowPrefetched(context.Background(), "k", s, nil); !d.Allowed {
+		t.Fatalf("first call denied: %+v", d)
+	}
+	if d := l.AllowPrefetched(context.Background(), "k", s, nil); d.Allowed || d.RetryAfterSec != 2 {
+		t.Fatalf("decision = %+v, want denied, RetryAfterSec 2", d)
+	}
+}

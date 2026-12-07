@@ -317,6 +317,21 @@ A template that needs a new right: run `00-deployer.sh` from the branch before m
 deploy fails. A policy that narrows rights: merge first, then apply, as in the infra-hardening
 rollout.
 
+## Rate limit of the Portal and the Console
+
+The Portal and the Console each reach AuthGate as one client, so the default per-client limit
+(burst 100, 50 a second) would throttle all of an app's users together. Both clients get burst 1000
+and 500 a second. The `register-client.sh` scripts set it for a new client with a PATCH right
+after the create (the create call ignores the field). A stage whose clients were registered before
+that change (stg, and prod when it is deployed) gets it once, from the admin profile:
+
+```bash
+ADMIN_PROFILE=default STAGE=stg scripts/perf/raise-app-limits.sh
+```
+
+It reads the two client ids from the `AuthGateClientId` outputs of the Portal and Console stacks,
+and PATCHes each client with the admin key from SSM (never in argv). Running it again changes nothing.
+
 ## WAF (off by default)
 
 An AWS WAF web ACL can sit in front of all three distributions (the API, the Portal and the

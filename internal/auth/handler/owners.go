@@ -1,11 +1,14 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/huy090202/auth-gate/internal/auth/client"
 	"github.com/huy090202/auth-gate/internal/platform/httpx"
+	"github.com/huy090202/auth-gate/internal/platform/id"
 )
 
 // ownerView is a tenant's counters as the operator sees them.
@@ -16,14 +19,37 @@ type ownerView struct {
 	SuspendedAt string `json:"suspendedAt,omitempty"`
 }
 
+func viewOwner(o client.Owner) ownerView {
+	return ownerView{
+		TenantID: o.TenantID, ClientCount: o.ClientCount, ClientQuota: o.ClientQuota, SuspendedAt: rfc3339(o.SuspendedAt),
+	}
+}
+
 func writeOwner(w http.ResponseWriter, o client.Owner, err error) {
 	if err != nil {
 		writeServiceError(w, err)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, ownerView{
-		TenantID: o.TenantID, ClientCount: o.ClientCount, ClientQuota: o.ClientQuota, SuspendedAt: rfc3339(o.SuspendedAt),
-	})
+	httpx.WriteJSON(w, http.StatusOK, viewOwner(o))
+}
+
+// getOwners answers the owners of up to 50 tenants with one batched read, one
+// view per id in the order given; a tenant with no owner item has the defaults. An invalid ids list is 400 invalid_id.
+func (h *admin) getOwners(w http.ResponseWriter, r *http.Request) {
+	owners, err := h.svc.GetOwners(r.Context(), strings.Split(r.URL.Query().Get("ids"), ","))
+	if errors.Is(err, client.ErrInvalid) || errors.Is(err, id.ErrInvalid) {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid_id", nil)
+		return
+	}
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	views := make([]ownerView, len(owners))
+	for i, o := range owners {
+		views[i] = viewOwner(o)
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"owners": views})
 }
 
 func (h *admin) getOwner(w http.ResponseWriter, r *http.Request) {

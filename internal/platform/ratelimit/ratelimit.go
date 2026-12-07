@@ -64,8 +64,68 @@ func (l *Limiter) now() time.Time {
 func (l *Limiter) Allow(ctx context.Context, key string, s Settings) Decision {
 	now := l.now()
 	k := dynamo.Key("RL#"+key, "META")
-
 	b, err := l.read(ctx, k)
+	return l.allow(ctx, key, k, s, now, b, err)
+}
+
+// Pending is a bucket read started by Prefetch. The result is stored in it,
+// not sent, so the read never blocks when nobody takes it.
+type Pending struct {
+	key  string
+	done chan struct{} // closed once b and err are set
+	b    *bucket
+	err  error
+}
+
+// Prefetch starts the read Allow would make first, so the caller can overlap it
+// with its own work and pass the result to AllowPrefetched. The read runs under
+// ctx, so it keeps the request's deadline and stops when the request ends; a
+// read cut short that way is the same failure Allow would meet on that ctx.
+func (l *Limiter) Prefetch(ctx context.Context, key string) *Pending {
+	p := &Pending{key: key, done: make(chan struct{})}
+	go func() {
+		defer close(p.done)
+		p.b, p.err = l.read(ctx, dynamo.Key("RL#"+key, "META"))
+	}()
+	return p
+}
+
+type pendingKey struct{}
+
+// WithPending returns ctx carrying p.
+func WithPending(ctx context.Context, p *Pending) context.Context {
+	return context.WithValue(ctx, pendingKey{}, p)
+}
+
+// PendingFrom returns the Pending put in ctx by WithPending, or nil.
+func PendingFrom(ctx context.Context) *Pending {
+	p, _ := ctx.Value(pendingKey{}).(*Pending)
+	return p
+}
+
+// AllowPrefetched is Allow with its first read taken from p. A nil p, or one
+// prefetched for another key, makes it read as Allow does. The bucket may have
+// changed since p's read; that is the same stale read a concurrent caller can
+// make, and the conditional writes in allow already handle it.
+func (l *Limiter) AllowPrefetched(ctx context.Context, key string, s Settings, p *Pending) Decision {
+	if p == nil || p.key != key {
+		return l.Allow(ctx, key, s)
+	}
+	now := l.now()
+	var b *bucket
+	var err error
+	select {
+	case <-p.done:
+		b, err = p.b, p.err
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	return l.allow(ctx, key, dynamo.Key("RL#"+key, "META"), s, now, b, err)
+}
+
+// allow is the body of Allow and AllowPrefetched after the first read of k,
+// whose result is b and err.
+func (l *Limiter) allow(ctx context.Context, key string, k map[string]types.AttributeValue, s Settings, now time.Time, b *bucket, err error) Decision {
 	if err != nil {
 		return failed(key, "read", err)
 	}

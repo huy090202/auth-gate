@@ -192,6 +192,7 @@ func TestOwnerCalls(t *testing.T) {
 		{"list", func() (json.RawMessage, error) { return c.ListClientsOwned(ctx, tid, "") }, "GET", "/api/clients", "owner=" + tid, ""},
 		{"list cursor", func() (json.RawMessage, error) { return c.ListClientsOwned(ctx, tid, "a b") }, "GET", "/api/clients", "cursor=a+b&owner=" + tid, ""},
 		{"get", func() (json.RawMessage, error) { return c.GetOwner(ctx, tid) }, "GET", "/api/owners/" + tid, "", ""},
+		{"batch", func() (json.RawMessage, error) { return c.GetOwners(ctx, []string{"a", "b"}) }, "GET", "/api/owners", "ids=a,b", ""},
 		{"quota", func() (json.RawMessage, error) { return c.SetClientQuota(ctx, tid, 7) }, "PATCH", "/api/owners/" + tid, "", `{"clientQuota":7}`},
 		{"suspend", func() (json.RawMessage, error) { return c.SuspendOwner(ctx, tid) }, "POST", "/api/owners/" + tid + "/suspend", "", `{}`},
 		{"unsuspend", func() (json.RawMessage, error) { return c.UnsuspendOwner(ctx, tid) }, "POST", "/api/owners/" + tid + "/unsuspend", "", `{}`},
@@ -203,5 +204,14 @@ func TestOwnerCalls(t *testing.T) {
 		if rec.method != tc.method || rec.path != tc.path || rec.query != tc.qry || strings.TrimSpace(rec.body) != tc.body {
 			t.Errorf("%s: got %s %s?%s %q, want %s %s?%s %q", tc.name, rec.method, rec.path, rec.query, rec.body, tc.method, tc.path, tc.qry, tc.body)
 		}
+	}
+}
+
+// Why: the Portal and Console fan out several calls to one AuthGate host; with Go's default of 2 idle connections per host, each burst would reconnect.
+func TestNewHTTPClientIdleConns(t *testing.T) {
+	c := authgate.NewHTTPClient()
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok || tr.MaxIdleConnsPerHost != 16 || c.Timeout != authgate.Timeout {
+		t.Fatalf("transport %T %+v, timeout %v", c.Transport, tr, c.Timeout)
 	}
 }

@@ -1,6 +1,7 @@
 package console
 
 import (
+	"context"
 	"net/http"
 	"time"
 
@@ -32,3 +33,13 @@ func AdminWriteError(err error) (status int, code string, retryAfter int) {
 
 // FirstFactorSendWindow is how long after the lease claim the first-factor write may be sent.
 const FirstFactorSendWindow time.Duration = firstFactorSendWindow
+
+// NewWithLastSuspension is New with the last-suspension read replaced by fn, which
+// runs where the Store's read would and returns no suspension.
+func NewWithLastSuspension(d Deps, fn func(ctx context.Context, action, target string) error) http.Handler {
+	a := newApp(d)
+	a.readLastSuspension = func(ctx context.Context, action, target string) (*suspensionView, error) {
+		return nil, fn(ctx, action, target)
+	}
+	return a.handler()
+}

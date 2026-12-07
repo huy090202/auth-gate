@@ -105,6 +105,8 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub auth-gate-${Stage}-verify
+      # argon2id on the PIN is the main cost of a check; it gets more CPU with more memory.
+      MemorySize: 1024
       Environment:
         Variables:
           ROLE: verify
@@ -159,6 +161,7 @@ Resources:
                 - dynamodb:UpdateItem
                 - dynamodb:DeleteItem
                 - dynamodb:Query
+                - dynamodb:BatchGetItem
                 - dynamodb:BatchWriteItem
               Resource: !GetAtt Table.Arn
             - Effect: Allow

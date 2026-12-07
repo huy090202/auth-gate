@@ -15,6 +15,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 
 	"github.com/huy090202/auth-gate/internal/platform/auditlog"
+	"github.com/huy090202/auth-gate/internal/platform/dynamo"
 	"github.com/huy090202/auth-gate/internal/platform/httpx"
 	"github.com/huy090202/auth-gate/internal/platform/id"
 	"github.com/huy090202/auth-gate/internal/platform/viewerip"
@@ -51,7 +52,55 @@ func (st *Store) PutAudit(ctx context.Context, e AuditEntry) error {
 	if _, err := st.DB.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(st.Table), Item: it}); err != nil {
 		return fmt.Errorf("put audit: %w", err)
 	}
+	if isSuspension(e) {
+		st.putLastSuspension(ctx, e, at)
+	}
 	return nil
+}
+
+// putLastSuspension replaces the target's last-suspension item, so the pages read one item
+// instead of searching the audit. It is a courtesy after the audit entry is stored: the
+// newest suspension wins (ts is fixed-width UTC, so string order is time order), a lost race
+// is not an error, and any other failure is logged, never returned.
+func (st *Store) putLastSuspension(ctx context.Context, e AuditEntry, at time.Time) {
+	last := item{
+		"pk": s(lastSuspensionPK(e.Target)), "sk": s(e.Action),
+		"reason": s(truncate(e.Detail["reason"], maxAuditTarget)), "username": s(e.Username), "at": s(ts(at)),
+	}
+	_, err := st.DB.PutItem(ctx, &dynamodb.PutItemInput{
+		TableName: aws.String(st.Table), Item: last,
+		ConditionExpression:       aws.String("attribute_not_exists(#at) OR #at < :at"),
+		ExpressionAttributeNames:  map[string]string{"#at": "at"},
+		ExpressionAttributeValues: item{":at": s(ts(at))},
+	})
+	if err != nil && !dynamo.IsConditionFailed(err) {
+		slog.Warn("console: last suspension", "err", err)
+	}
+}
+
+// isSuspension reports whether e records a suspension that took effect, fully or in part.
+func isSuspension(e AuditEntry) bool {
+	return (e.Action == "tenant-suspend" || e.Action == "user-suspend") && e.Target != "" &&
+		(e.Result == "success" || e.Result == "partial")
+}
+
+func lastSuspensionPK(target string) string { return "LASTSUSPEND#" + target }
+
+// LastSuspension returns the newest suspension of action ("tenant-suspend" or
+// "user-suspend") on target with one read, or nil when there is none.
+func (st *Store) LastSuspension(ctx context.Context, action, target string) (*suspensionView, error) {
+	out, err := st.DB.GetItem(ctx, &dynamodb.GetItemInput{
+		TableName: aws.String(st.Table), Key: item{"pk": s(lastSuspensionPK(target)), "sk": s(action)},
+		ConsistentRead: aws.Bool(true),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("last suspension: %w", err)
+	}
+	if len(out.Item) == 0 {
+		return nil, nil
+	}
+	at, _ := time.Parse(time.RFC3339Nano, getS(out.Item, "at"))
+	return &suspensionView{Reason: getS(out.Item, "reason"), Username: getS(out.Item, "username"), At: at}, nil
 }
 
 // ListAudit returns up to 50 entries of a month (yyyy-mm), newest first. The

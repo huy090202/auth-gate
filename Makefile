@@ -40,7 +40,7 @@ console-dev:
 console-build:
 	mkdir -p bin/console
 	rm -f bin/console/bootstrap bin/console/bootstrap.zip
-	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/console/bootstrap ./cmd/console
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags lambda.norpc -trimpath -ldflags="-s -w" -o bin/console/bootstrap ./cmd/console
 	cd bin/console && zip -q bootstrap.zip bootstrap
 
 portal-dev:
@@ -52,5 +52,5 @@ portal-dev:
 portal-build:
 	mkdir -p bin/portal
 	rm -f bin/portal/bootstrap bin/portal/bootstrap.zip
-	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/portal/bootstrap ./cmd/portal
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -tags lambda.norpc -trimpath -ldflags="-s -w" -o bin/portal/bootstrap ./cmd/portal
 	cd bin/portal && zip -q bootstrap.zip bootstrap

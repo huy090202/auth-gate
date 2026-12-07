@@ -362,6 +362,32 @@ func (s *Service) GetOwner(ctx context.Context, tenantID string) (Owner, error) 
 	return s.Store.GetOwner(ctx, tenantID)
 }
 
+// maxOwnersBatch is the most tenants one batch read answers.
+const maxOwnersBatch = 50
+
+// GetOwners returns the counters of up to 50 tenants, in the order given, one per
+// id (a repeated id answers at each position). A tenant with no owner item has the
+// defaults, as GetOwner does.
+func (s *Service) GetOwners(ctx context.Context, ids []string) ([]Owner, error) {
+	if len(ids) < 1 || len(ids) > maxOwnersBatch {
+		return nil, fmt.Errorf("%w: ids must be 1 to %d", ErrInvalid, maxOwnersBatch)
+	}
+	for _, t := range ids {
+		if err := id.Validate(t); err != nil {
+			return nil, fmt.Errorf("%w: tenant id", ErrInvalid)
+		}
+	}
+	found, err := s.Store.GetOwners(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Owner, len(ids))
+	for i, t := range ids {
+		out[i] = found[t]
+	}
+	return out, nil
+}
+
 // SetQuota sets how many clients a tenant may own, 0 to 1000. Lowering it below
 // the current count keeps the existing clients and refuses further creates; 0
 // freezes creation.
@@ -596,51 +622,68 @@ func (s *Service) Update(ctx context.Context, id string, p Patch) (Client, error
 // ErrUnauthorized for unknown keys and for keys past their expiry, even while
 // the key item still exists.
 func (s *Service) Authenticate(ctx context.Context, rawKey string) (Client, error) {
+	_, c, err := s.authenticate(ctx, rawKey, nil)
+	return c, err
+}
+
+// authenticate is Authenticate that calls onID, when it is not nil, once the key
+// resolves to a client id and has not expired, before the client is read. The
+// context onID returns is used from then on and returned.
+func (s *Service) authenticate(ctx context.Context, rawKey string, onID func(context.Context, string) context.Context) (context.Context, Client, error) {
 	if rawKey == "" {
-		return Client{}, ErrUnauthorized
+		return ctx, Client{}, ErrUnauthorized
 	}
 	clientID, expiresAt, err := s.Store.GetKey(ctx, HashKey(rawKey))
 	if errors.Is(err, ErrNotFound) {
-		return Client{}, ErrUnauthorized
+		return ctx, Client{}, ErrUnauthorized
 	}
 	if err != nil {
-		return Client{}, err
+		return ctx, Client{}, err
 	}
 	if expiresAt != nil && expiresAt.Before(s.now()) {
-		return Client{}, ErrUnauthorized
+		return ctx, Client{}, ErrUnauthorized
+	}
+	if onID != nil {
+		ctx = onID(ctx, clientID)
 	}
 	c, err := s.live(ctx, clientID)
 	if errors.Is(err, ErrNotFound) {
-		return Client{}, ErrUnauthorized
+		return ctx, Client{}, ErrUnauthorized
 	}
 	if err != nil {
-		return Client{}, err
+		return ctx, Client{}, err
 	}
 	if c.DisabledAt != nil {
-		return Client{}, ErrUnauthorized
+		return ctx, Client{}, ErrUnauthorized
 	}
 	if c.Owner != "" {
 		// Operator clients never read the owner item. A failed read denies (fail closed).
 		o, err := s.cachedOwner(ctx, tenantOf(c.Owner))
 		if err != nil {
 			slog.Warn("client: owner read failed, denying the key", "client", c.ID, "error", err)
-			return Client{}, ErrUnauthorized
+			return ctx, Client{}, ErrUnauthorized
 		}
 		if o.SuspendedAt != nil {
-			return Client{}, ErrUnauthorized
+			return ctx, Client{}, ErrUnauthorized
 		}
 	}
-	return c, nil
+	return ctx, c, nil
 }
 
 // KeyFunc adapts Authenticate for httpx.RequireKey; the client is put in ctx.
 // A store failure denies the request (fail closed).
-func (s *Service) KeyFunc() httpx.KeyFunc {
+func (s *Service) KeyFunc() httpx.KeyFunc { return s.KeyFuncWith(nil) }
+
+// KeyFuncWith is KeyFunc that calls onID as soon as the key resolves to a live,
+// unexpired client id, before the client is read, so the caller can start work
+// that needs only the id. The context onID returns carries on into the request
+// when the key is accepted; a refused key drops it.
+func (s *Service) KeyFuncWith(onID func(ctx context.Context, clientID string) context.Context) httpx.KeyFunc {
 	return func(ctx context.Context, key string) (context.Context, bool) {
-		c, err := s.Authenticate(ctx, key)
+		cctx, c, err := s.authenticate(ctx, key, onID)
 		if err != nil {
 			return ctx, false
 		}
-		return WithClient(ctx, c), true
+		return WithClient(cctx, c), true
 	}
 }

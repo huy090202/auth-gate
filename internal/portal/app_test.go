@@ -3,9 +3,11 @@ package portal
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -432,5 +434,121 @@ func TestPromoteRotatesTheCookieAndEndSessionEndsIt(t *testing.T) {
 	}
 	if rec := e.get("/api/full", full); rec.Code != 401 {
 		t.Fatalf("session survived sign-out: %d", rec.Code)
+	}
+}
+
+// Why: the membership and tenant reads now overlap, but the answer must not change: a non-member of an
+// organisation that is being deleted is 404 (not a member comes first), and the second read is issued anyway.
+func TestMemberGuardPrecedence(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	owner, _ := e.verified(t, "o@x.com")
+	other, _ := e.verified(t, "b@x.com")
+	tid := id.New()
+	if _, err := e.a.Store.CreateOrg(ctx, owner, tid, "Acme", e.a.now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.a.Store.MarkDeleting(ctx, tid, e.a.now()); err != nil {
+		t.Fatal(err)
+	}
+	var members, tenants atomic.Int32
+	gm, gt := e.a.getMembership, e.a.getTenant
+	e.a.getMembership = func(ctx context.Context, tenantID, userID string) (Membership, error) {
+		members.Add(1)
+		return gm(ctx, tenantID, userID)
+	}
+	e.a.getTenant = func(ctx context.Context, tenantID string) (Tenant, error) {
+		tenants.Add(1)
+		return gt(ctx, tenantID)
+	}
+	rec := e.get("/api/t/"+tid+"/any", e.login(t, other, StageFull))
+	if rec.Code != 404 || code(t, rec) != "not_found" {
+		t.Fatalf("non-member of a deleting organisation: %d %s", rec.Code, rec.Body)
+	}
+	if members.Load() != 1 || tenants.Load() != 1 {
+		t.Fatalf("reads issued: %d membership, %d tenant; want both once", members.Load(), tenants.Load())
+	}
+	// The owner is a member, so the deleting organisation is the 404.
+	if rec := e.get("/api/t/"+tid+"/any", e.login(t, owner, StageFull)); rec.Code != 404 {
+		t.Fatalf("member of a deleting organisation: %d %s", rec.Code, rec.Body)
+	}
+	// Not a member wins over any other error from the tenant read.
+	e.a.getMembership = func(context.Context, string, string) (Membership, error) { return Membership{}, ErrNotMember }
+	e.a.getTenant = func(context.Context, string) (Tenant, error) {
+		return Tenant{}, &webapi.Error{Status: 503, Code: "unavailable"}
+	}
+	if rec := e.get("/api/t/"+tid+"/any", e.login(t, other, StageFull)); rec.Code != 404 || code(t, rec) != "not_found" {
+		t.Fatalf("not a member with a tenant error: %d %s", rec.Code, rec.Body)
+	}
+	// Another error on the membership read is reported as it is, and the tenant error does not mask it.
+	e.a.getMembership = func(context.Context, string, string) (Membership, error) {
+		return Membership{}, &webapi.Error{Status: 503, Code: "unavailable"}
+	}
+	e.a.getTenant = func(context.Context, string) (Tenant, error) { return Tenant{}, ErrTenantNotFound }
+	if rec := e.get("/api/t/"+tid+"/any", e.login(t, owner, StageFull)); rec.Code != 503 {
+		t.Fatalf("membership error: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Why: the three sign-in writes are independent, so they must overlap (a sign-in costs the slowest, not the sum),
+// none may be skipped, and a failed reset still fails the sign-in while a failed note stays a warning.
+func TestCompleteSignInWritesConcurrently(t *testing.T) {
+	e := newEnv(t)
+	u, _ := e.verified(t, "a@x.com")
+	var calls, missed atomic.Int32
+	var resetErr, noteErr error
+	var meet func() bool
+	slow := func() {
+		calls.Add(1)
+		if !meet() {
+			missed.Add(1)
+		}
+	}
+	e.a.resetLoginFailures = func(context.Context, string) error { slow(); return resetErr }
+	e.a.clearFail = func(context.Context, string, string) error { slow(); return nil }
+	e.a.setLastSignIn = func(context.Context, string, time.Time) error { slow(); return noteErr }
+	meet = rendezvous(3)
+	if err := e.a.completeSignIn(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	if missed.Load() != 0 {
+		t.Fatal("the writes did not run at the same time")
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("%d writes, want 3", calls.Load())
+	}
+
+	noteErr = errors.New("note failed")
+	meet = rendezvous(3)
+	if err := e.a.completeSignIn(context.Background(), u); err != nil {
+		t.Fatalf("a failed last-sign-in note must stay a warning: %v", err)
+	}
+	resetErr = errors.New("reset failed")
+	calls.Store(0)
+	meet = rendezvous(3)
+	if err := e.a.completeSignIn(context.Background(), u); !errors.Is(err, resetErr) {
+		t.Fatalf("err = %v, want the reset error", err)
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("%d writes after a failure, want 3: none may be skipped", calls.Load())
+	}
+}
+
+// rendezvous returns a function each of n callers calls once: it returns true when all n have arrived, false
+// after 2 s. Code that runs the callers one after the other never gets there, so overlap is proved without a
+// time budget.
+func rendezvous(n int32) func() bool {
+	var arrived atomic.Int32
+	all := make(chan struct{})
+	return func() bool {
+		if arrived.Add(1) == n {
+			close(all)
+		}
+		select {
+		case <-all:
+			return true
+		case <-time.After(2 * time.Second):
+			return false
+		}
 	}
 }

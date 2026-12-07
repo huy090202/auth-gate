@@ -1,0 +1,32 @@
+info:
+  name: "Owners batch, no key (401)"
+  type: http
+  seq: 21
+
+http:
+  method: GET
+  url: "{{baseUrl}}/api/owners?ids=01J0000000000000000000000A"
+
+runtime:
+  scripts:
+    - type: tests
+      code: |-
+        test("401 — the admin key is required", function() {
+          expect(res.getStatus()).to.equal(401);
+        });
+
+        test('body is exactly {"error":"unauthorized"}', function() {
+          expect(res.getBody()).to.deep.equal({ error: "unauthorized" });
+        });
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
+  The batch owner read with no `x-internal-access-key`. **Expected: 401.**
+
+  Harmless on prd: it reads nothing.

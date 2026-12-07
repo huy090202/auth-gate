@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -151,5 +152,55 @@ func TestWebAuthnRejectsRegressedSignCount(t *testing.T) {
 	var vf service.VerificationFailed
 	if !errors.As(err, &vf) || vf.AttemptsRemaining != 2 {
 		t.Fatalf("regressed count: err = %v", err)
+	}
+}
+
+// Why: the challenge is completed, the use recorded and the token signed concurrently. Two
+// callers sending the same valid assertion for one challenge must get one token between them.
+func TestVerifyWebAuthnOneTokenUnderRace(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	auth := virtualwebauthn.NewAuthenticator()
+	cred := virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2)
+	if _, err := f.register(t, goodRP, &auth, cred); err != nil {
+		t.Fatal(err)
+	}
+	auth.AddCredential(cred)
+	cred.Counter = 1
+	ch, opts, err := f.svc.BeginChallenge(ctx, f.client, "u1", "login", challenge.FactorWebAuthn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ao, err := virtualwebauthn.ParseAssertionOptions(string(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(virtualwebauthn.CreateAssertionResponse(goodRP, auth, cred, *ao))
+	var wg sync.WaitGroup
+	toks := make([]service.Token, 2)
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			toks[i], errs[i] = f.svc.VerifyWebAuthn(ctx, f.client, ch.ID, body)
+		}()
+	}
+	wg.Wait()
+	won := 0
+	for i := range 2 {
+		switch {
+		case errs[i] == nil && toks[i].Token != "":
+			won++
+		case errs[i] == nil || toks[i].Token != "":
+			t.Fatalf("call %d: token=%t err=%v, want a token or an error, not both or neither", i, toks[i].Token != "", errs[i])
+		}
+	}
+	if won != 1 {
+		t.Fatalf("%d tokens, want exactly 1 (errs %v)", won, errs)
 	}
 }

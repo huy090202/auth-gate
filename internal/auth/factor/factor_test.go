@@ -420,3 +420,123 @@ func TestReplaceRecoveryCodesConflict(t *testing.T) {
 		}
 	}
 }
+
+// Why: ListFactors sits on a hot path; the partition must be read with one Query, and the sort key
+// split must not mistake RCMETA for a code or a used code for a left one.
+func TestSubjectReadsWholePartitionInOneQuery(t *testing.T) {
+	base, table := dynamotest.NewTable(t)
+	ctx := context.Background()
+	setup := factor.NewDynamoStore(base, table)
+	rec := pin.Record{Hash: []byte("h"), Salt: []byte("s"), Params: pin.Params{Memory: 64, Time: 1, Threads: 1}}
+	if err := setup.PutPIN(ctx, "c1", "u1", factor.PIN{Record: rec, UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"cred-a", "cred-b"} {
+		if err := setup.PutCredential(ctx, "c1", "u1", factor.Credential{ID: id, PublicKey: []byte("k"), CreatedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := setup.ReplaceRecoveryCodes(ctx, "c1", "u1", hashes("a", 10)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := setup.UseRecoveryCode(ctx, "c1", "u1", "a03"); err != nil || !ok {
+		t.Fatalf("use = %v err=%v", ok, err)
+	}
+	if _, _, err := setup.RecordRecoveryFailure(ctx, "c1", "u1", 5, time.Hour, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	counting, counter := dynamotest.Counting(t, base)
+	got, err := factor.NewDynamoStore(counting, table).Subject(ctx, "c1", "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.HasPIN || len(got.Credentials) != 2 || got.Recovery.Left != 9 || got.Recovery.FailedCount != 1 {
+		t.Fatalf("subject = %+v", got)
+	}
+	if n := counter.Total(); n != 1 {
+		t.Fatalf("calls = %d, want 1", n)
+	}
+}
+
+// Why: an unknown subject is the normal first call; Credentials must not be nil so callers
+// can range and encode it as [].
+func TestSubjectEmpty(t *testing.T) {
+	c, table := dynamotest.NewTable(t)
+	got, err := factor.NewDynamoStore(c, table).Subject(context.Background(), "c1", "nobody")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.HasPIN || got.Credentials == nil || len(got.Credentials) != 0 || got.Recovery.Left != 0 {
+		t.Fatalf("subject = %+v", got)
+	}
+}
+
+// Why: the recovery path reads state on every verify; counting and the lock must come from one
+// Query, not a count plus a GetItem.
+func TestRecoveryStateOneQuery(t *testing.T) {
+	base, table := dynamotest.NewTable(t)
+	ctx := context.Background()
+	setup := factor.NewDynamoStore(base, table)
+	if err := setup.ReplaceRecoveryCodes(ctx, "c1", "u1", hashes("a", 10)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	if _, locked, err := setup.RecordRecoveryFailure(ctx, "c1", "u1", 1, time.Hour, now); err != nil || locked == nil {
+		t.Fatalf("lock: %v %v", locked, err)
+	}
+	counting, counter := dynamotest.Counting(t, base)
+	st, err := factor.NewDynamoStore(counting, table).RecoveryState(ctx, "c1", "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Left != 10 || st.LockedUntil == nil || !st.LockedUntil.Equal(now.Add(time.Hour)) {
+		t.Fatalf("state = %+v", st)
+	}
+	if counter.Count("Query") != 1 || counter.Count("GetItem") != 0 {
+		t.Fatalf("Query=%d GetItem=%d, want 1 and 0", counter.Count("Query"), counter.Count("GetItem"))
+	}
+}
+
+// Why: verifies run their bookkeeping alongside Complete, so a caller that lost the race on
+// the challenge can write after the winner. The stored sign count must never go down, or
+// clone detection weakens; a stale write is not an error. An authenticator without a counter
+// reports 0 and always writes.
+func TestUpdateCredentialUseMonotonic(t *testing.T) {
+	c, table := dynamotest.NewTable(t)
+	s := factor.NewDynamoStore(c, table)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	cred := factor.Credential{ID: "cred-a", PublicKey: []byte("pk"), SignCount: 5, CreatedAt: now}
+	if err := s.PutCredential(ctx, "c1", "u1", cred); err != nil {
+		t.Fatal(err)
+	}
+	stored := func(want uint32) {
+		t.Helper()
+		got, err := s.GetCredential(ctx, "c1", "u1", "cred-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.SignCount != want {
+			t.Fatalf("signCount = %d, want %d", got.SignCount, want)
+		}
+	}
+	if err := s.UpdateCredentialUse(ctx, "c1", "u1", "cred-a", 4, false, now); err != nil {
+		t.Fatalf("lower count: err = %v, want nil", err)
+	}
+	stored(5)
+	if err := s.UpdateCredentialUse(ctx, "c1", "u1", "cred-a", 7, false, now); err != nil {
+		t.Fatal(err)
+	}
+	stored(7)
+	if err := s.UpdateCredentialUse(ctx, "c1", "u1", "cred-a", 0, false, now); err != nil {
+		t.Fatalf("zero count: err = %v, want nil", err)
+	}
+	stored(0)
+	if err := s.UpdateCredentialUse(ctx, "c1", "u1", "cred-a", 0, false, now); err != nil {
+		t.Fatalf("zero count again: err = %v, want nil", err)
+	}
+	if err := s.UpdateCredentialUse(ctx, "c1", "u1", "missing", 3, false, now); !errors.Is(err, factor.ErrNotFound) {
+		t.Fatalf("missing credential: err = %v, want ErrNotFound", err)
+	}
+}

@@ -2,7 +2,6 @@ package portal
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"time"
@@ -18,7 +17,7 @@ const tenantsPage = 50
 var tenantCursorRE = regexp.MustCompile(`^T#[0-9A-HJKMNP-TV-Z]{26}$`)
 
 // ListTenants returns up to 50 workspaces, newest first (the sort key is a ULID),
-// each read with GetTenant. An index entry whose tenant is gone is skipped. The
+// read in one batch. An index entry whose tenant is gone is skipped. The
 // returned cursor is empty on the last page. A cursor that is not an index sort
 // key is ErrInvalidCursor.
 func (st *Store) ListTenants(ctx context.Context, cursor string) ([]Tenant, string, error) {
@@ -39,17 +38,19 @@ func (st *Store) ListTenants(ctx context.Context, cursor string) ([]Tenant, stri
 	if err != nil {
 		return nil, "", fmt.Errorf("list tenants: %w", err)
 	}
-	all := make([]Tenant, 0, len(out.Items))
+	ids := make([]string, 0, len(out.Items))
 	for _, it := range out.Items {
-		tid := getS(it, "sk")[len("T#"):]
-		t, err := st.GetTenant(ctx, tid)
-		if errors.Is(err, ErrTenantNotFound) {
-			continue
+		ids = append(ids, getS(it, "sk")[len("T#"):])
+	}
+	found, err := st.GetTenants(ctx, ids)
+	if err != nil {
+		return nil, "", err
+	}
+	all := make([]Tenant, 0, len(ids))
+	for _, tid := range ids {
+		if t, ok := found[tid]; ok {
+			all = append(all, t)
 		}
-		if err != nil {
-			return nil, "", err
-		}
-		all = append(all, t)
 	}
 	next := ""
 	if len(out.LastEvaluatedKey) > 0 {

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -974,4 +975,110 @@ func TestRecoveryRoutes(t *testing.T) {
 	if n := left(); n != 0 {
 		t.Fatalf("after delete: left = %d", n)
 	}
+}
+
+// TestVerifyRoleReadsBucketOncePerRequest pins the prefetch: the bucket is read
+// once per request, alongside the key and the client. The factors route itself
+// makes no GetItem (it is one Query), so key + client + bucket is 3.
+func TestVerifyRoleReadsBucketOncePerRequest(t *testing.T) {
+	base, table := dynamotest.NewTable(t)
+	db, counter := dynamotest.Counting(t, base)
+	clients := &client.Service{Store: client.NewDynamoStore(db, table)}
+	svc := &service.Service{
+		Clients:    clients,
+		Factors:    factor.NewDynamoStore(db, table),
+		Challenges: challenge.NewDynamoStore(db, table),
+	}
+	h := handler.NewVerify(svc, clients, &ratelimit.Limiter{DB: db, Table: table})
+	c, key, err := clients.Create(context.Background(), client.CreateInput{Name: "shop", RPID: "example.com", Origins: []string{"https://app.example.com"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Owner != "" {
+		t.Fatalf("want an operator client, which reads no owner item; owner %q", c.Owner)
+	}
+	for i := 0; i < 2; i++ { // the first request creates the bucket, the second spends from it
+		counter.Reset()
+		if w := do(h, http.MethodGet, "/api/factors/u1", key, ""); w.Code != http.StatusOK {
+			t.Fatalf("request %d: %d %s", i, w.Code, w.Body)
+		}
+		if n := counter.Count("GetItem"); n != 3 {
+			t.Fatalf("request %d: %d GetItem calls, want 3 (key, client, bucket)", i, n)
+		}
+	}
+}
+
+// TestDisabledClientStill401WithPrefetch: the bucket read starts before the
+// client is known to be disabled; the answer must not change, and the read
+// must not leave a goroutine behind once it finishes.
+func TestDisabledClientStill401WithPrefetch(t *testing.T) {
+	e := newEnv(t)
+	c, key := e.newClient(t, fast())
+	if w := e.admin_(http.MethodPost, "/api/clients/"+c.ID+"/disable", ""); w.Code != http.StatusOK {
+		t.Fatalf("disable: %d %s", w.Code, w.Body)
+	}
+	// Warm the SDK's connection pool, whose idle connections hold goroutines.
+	e.call(key)
+	time.Sleep(100 * time.Millisecond)
+	before := runtime.NumGoroutine()
+	for i := 0; i < 50; i++ {
+		w := e.call(key)
+		if w.Code != http.StatusUnauthorized || w.Body.String() != "{\"error\":\"unauthorized\"}\n" {
+			t.Fatalf("request %d: %d %q", i, w.Code, w.Body)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if after := runtime.NumGoroutine(); after > before+2 {
+		t.Fatalf("goroutines: %d before, %d after 50 requests", before, after)
+	}
+}
+
+func TestGetOwnersBatch(t *testing.T) {
+	db, table := dynamotest.NewTable(t)
+	counted, n := dynamotest.Counting(t, db)
+	clients := &client.Service{Store: client.NewDynamoStore(counted, table), OwnerCacheTTL: time.Nanosecond}
+	h := handler.NewAdmin(&service.Service{Clients: clients}, adminKey)
+	a, b, missing := id.New(), id.New(), id.New()
+	for i, tid := range []string{a, b} {
+		if _, err := clients.SetQuota(context.Background(), tid, 7+i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n.Reset()
+	w := do(h, http.MethodGet, "/api/owners?ids="+b+","+missing+","+a, adminKey, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("batch: %d %s", w.Code, w.Body)
+	}
+	var got struct {
+		Owners []struct {
+			TenantID    string `json:"tenantId"`
+			ClientCount int    `json:"clientCount"`
+			ClientQuota int    `json:"clientQuota"`
+		} `json:"owners"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Owners) != 3 || got.Owners[0].TenantID != b || got.Owners[0].ClientQuota != 8 ||
+		got.Owners[1].TenantID != missing || got.Owners[1].ClientQuota != client.DefaultClientQuota || got.Owners[1].ClientCount != 0 ||
+		got.Owners[2].TenantID != a || got.Owners[2].ClientQuota != 7 {
+		t.Fatalf("owners: %s", w.Body)
+	}
+	if n.Count("BatchGetItem") != 1 || n.Count("GetItem") != 0 {
+		t.Fatalf("calls: BatchGetItem=%d GetItem=%d", n.Count("BatchGetItem"), n.Count("GetItem"))
+	}
+
+	many := make([]string, 51)
+	for i := range many {
+		many[i] = id.New()
+	}
+	for name, path := range map[string]string{
+		"none": "/api/owners", "empty": "/api/owners?ids=", "bad": "/api/owners?ids=nope",
+		"51": "/api/owners?ids=" + strings.Join(many, ","), "one bad": "/api/owners?ids=" + a + ",nope",
+	} {
+		t.Run(name, func(t *testing.T) {
+			wantError(t, do(h, http.MethodGet, path, adminKey, ""), http.StatusBadRequest, "invalid_id")
+		})
+	}
+	wantError(t, do(h, http.MethodGet, "/api/owners?ids="+a, "", ""), http.StatusUnauthorized, "unauthorized")
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/huy090202/auth-gate/internal/platform/authgate"
@@ -46,7 +47,20 @@ func (a *App) me(w http.ResponseWriter, r *http.Request) error {
 	if u.AvatarKey != "" {
 		out["avatarUrl"] = "/" + u.AvatarKey
 	}
+	// The two reads are independent; each error maps as it would on its own.
+	var (
+		f      authgate.Factors
+		left   int
+		cntErr error
+		wg     sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		left, cntErr = a.Store.CountRecoveryCodes(r.Context(), u.ID)
+	}()
 	f, err := a.AuthGate.Factors(r.Context(), u.ID)
+	wg.Wait()
 	if err != nil {
 		return webapi.AuthGateError(err)
 	}
@@ -58,9 +72,8 @@ func (a *App) me(w http.ResponseWriter, r *http.Request) error {
 		}
 		out["factors"] = f
 	}
-	left, err := a.Store.CountRecoveryCodes(r.Context(), u.ID)
-	if err != nil {
-		return err
+	if cntErr != nil {
+		return cntErr
 	}
 	out["recoveryCodesLeft"] = left
 	httpx.WriteJSON(w, http.StatusOK, out)

@@ -7,6 +7,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/huy090202/auth-gate/internal/platform/authgate"
+	"github.com/huy090202/auth-gate/internal/platform/dynamo/dynamotest"
+	"github.com/huy090202/auth-gate/internal/platform/id"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -356,5 +358,80 @@ func TestOperatorUserWriteSurvivesAuthGateOutage(t *testing.T) {
 	}
 	if _, ok := r.m()["factorCount"]; ok {
 		t.Fatalf("factorCount present: %s", r.Body)
+	}
+}
+
+// countPortal makes the Portal's store talk through a counting client and returns the counter.
+func (e *authEnv) countPortal(t *testing.T) *dynamotest.Counter {
+	t.Helper()
+	db, c := dynamotest.Counting(t, e.a.Store.DB)
+	e.a.Store.DB = db
+	return c
+}
+
+// Why: the operator list used to read each tenant and each creator one call at a time (101 calls for
+// a page); it must stay at one Query and two batches, and still name every creator.
+func TestOperatorTenantsThreeCalls(t *testing.T) {
+	e := newAuthEnv(t)
+	ctx := context.Background()
+	var users []User
+	for i := range 10 {
+		users = append(users, e.user(t, "c"+string(rune('a'+i))+"@x.com", goodPW))
+	}
+	for i := range 50 {
+		u := users[i%10]
+		tid, now := id.New(), ts(e.a.now())
+		ti := tenantKey(tid)
+		ti["tenantId"], ti["kind"], ti["name"], ti["createdBy"], ti["createdAt"] = s(tid), s(KindOrg), s("Org"), s(u.ID), s(now)
+		idx := tenantIndexKey(tid)
+		idx["kind"], idx["name"], idx["createdAt"] = s(KindOrg), s("Org"), s(now)
+		for _, it := range []item{ti, idx} {
+			if _, err := e.a.Store.DB.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(e.a.Store.Table), Item: it}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	c := e.countPortal(t)
+	r := e.op("/api/operator/tenants", opKey)
+	want(t, r, 200, "")
+	if c.Total() != 3 || c.Count("Query") != 1 || c.Count("BatchGetItem") != 2 {
+		t.Fatalf("calls: total %d, query %d, batch %d", c.Total(), c.Count("Query"), c.Count("BatchGetItem"))
+	}
+	var body struct {
+		Tenants []struct{ CreatorEmail string } `json:"tenants"`
+	}
+	if err := json.Unmarshal(r.Body, &body); err != nil || len(body.Tenants) != 50 {
+		t.Fatalf("body = %s (%v)", r.Body, err)
+	}
+	for _, v := range body.Tenants {
+		if v.CreatorEmail == "" {
+			t.Fatalf("a row has no creator email: %s", r.Body)
+		}
+	}
+}
+
+// Why: the user view read each workspace in turn; one batch must serve it, and the AuthGate outage
+// rule (answer without factorCount) must survive the concurrent read.
+func TestOperatorUserViewBatchesTenants(t *testing.T) {
+	e := newAuthEnv(t)
+	u := e.user(t, "multi@x.com", goodPW)
+	e.withPIN(t, u, pin1)
+	for range 3 {
+		mkOrg(t, e.a.Store, u)
+	}
+	c := e.countPortal(t)
+	r := e.op("/api/operator/users?email=multi@x.com", opKey)
+	want(t, r, 200, "")
+	if n := len(r.m()["tenants"].([]any)); n != 4 || r.m()["factorCount"] != float64(1) {
+		t.Fatalf("body = %s", r.Body)
+	}
+	if c.Count("BatchGetItem") != 1 || c.Count("GetItem") != 2 { // the lookup by email: the address item, then the user
+		t.Fatalf("batch %d, getitem %d", c.Count("BatchGetItem"), c.Count("GetItem"))
+	}
+	e.a.AuthGate = &authgate.Client{BaseURL: "https://127.0.0.1:1", ClientKey: "x", HTTP: &http.Client{Timeout: time.Second}}
+	r = e.op("/api/operator/users?email=multi@x.com", opKey)
+	want(t, r, 200, "")
+	if _, ok := r.m()["factorCount"]; ok || len(r.m()["tenants"].([]any)) != 4 {
+		t.Fatalf("body = %s", r.Body)
 	}
 }
