@@ -20,9 +20,20 @@ ADMIN_PROFILE=default scripts/perf/loadtest.sh --memory 256,1024,1769 -- -ramp
 - Caps: at most 50 verifications a second, 5 minutes per rate, and 200000 verifications per run, and the run is repeated for each `--memory` value.
   `--i-know` lifts them. The script refuses `-max-*`, `-base-url`, `-out` and `-cleanup` after `--`.
 - `--memory a,b,c` sets the verify function's memory to each size in turn, runs the whole plan
-  for each, prints the Lambda duration and the access line numbers for that window, and restores
-  the original size on every exit path. If the restore fails, the script prints the
-  `update-function-configuration` command to run by hand.
+  for each, and restores the original size on every exit path. If the restore fails, the script
+  prints the `update-function-configuration` command to run by hand.
+- For each run (each memory size when you sweep), the script prints:
+  - the Lambda duration;
+  - the access line numbers for that window;
+  - the verify route per minute.
+
+  The whole-window numbers mix every rate. Read the target from the per-minute rows: a row's
+  `n / 60` is its rate.
+- The windows come from your machine's clock. Before it asks for confirmation, the script compares
+  that clock with the server's `Date` header. It refuses to run if they differ by more than 5 s.
+  On WSL the clock drifts after a sleep; `wsl --shutdown` resets it.
+- The `unexpected:` lines printed under a rate's table belong to the next rate. They are printed
+  while that next rate runs.
 - The script prints a plan and an estimate (0.00005 USD per verification, per memory value) and
   asks for a typed confirmation before it starts. With `-ramp` the estimate counts the fixed
   rates only; the ramp adds more, bounded by the verification cap.
@@ -31,28 +42,120 @@ ADMIN_PROFILE=default scripts/perf/loadtest.sh --memory 256,1024,1769 -- -ramp
 
 ## Results
 
-Filled from the owner's runs against stg. `pending` means not run yet. Each latency cell reads
-`p50 / p95 / p99` in milliseconds; 429, 5xx and Dropped are counts.
+Both runs were made on 2026-12-07 from the owner's machine against stg with
+`--memory 256,1024,1769 -- -ramp`. The baseline ran while stg still served the code from before
+this pass. The after run ran once the pass was deployed.
+
+**How the target is read.** The target is a verify p99 under 1 s at 10 verifications a second,
+with no 5xx. It is read on the server, from the access line, because:
+
+- that is the time the code and the memory size control;
+- it is the only time the
+  [security trade-offs](../memo/performance-pass.md#why-the-three-security-promises-were-kept)
+  could shorten.
+
+The client tables below are for reference only. They include the owner's home network, which
+added about 1 s at p99. DNS lookups on that machine also stalled during the after run.
+
+**Result: met.** At 1024 MB and 10/s, the verify route's p99 was 518 ms and 504 ms in the two full
+minutes at that rate, and no request failed with a 5xx.
+
+### Server side after the pass, 1024 MB
+
+This table shows the verify route from the access line, per minute. The minutes are in UTC.
+`n / 60` gives the rate the server received. The ramp minutes received less than the rate the
+client offered, because the client got Lambda throttles instead.
+
+| Minute | Offered rate | n | p50 | p99 | max |
+| --- | --- | --- | --- | --- | --- |
+| 04:10 | 5/s | 295 | 396 | 495 | 503 |
+| 04:13 | 10/s | 568 | 407 | 518 | 604 |
+| 04:14 | 10/s | 578 | 399 | 504 | 577 |
+| 04:16 | 20/s | 1141 | 399 | 520 | 601 |
+| 04:17 | 20/s | 1143 | 397 | 507 | 589 |
+| 04:19 | 25/s | 1532 | 393 | 505 | 874 |
+| 04:20 | 30/s | 1732 | 389 | 496 | 529 |
+| 04:21 | 35/s | 1943 | 389 | 494 | 529 |
+| 04:22 | 40/s | 2061 | 391 | 485 | 537 |
+
+The verify route over each whole pass, from the access line, in milliseconds:
+
+| Memory | p50 | p95 | p99 | Note |
+| --- | --- | --- | --- | --- |
+| 256 MB | 1651 | 1967 | 2182 | |
+| 1024 MB | 393 | 484 | 1623 | Wrong; see below. The p99 also includes the last minute of the 256 MB pass. |
+| 1769 MB | 260 | 314 | 454 | The window can include up to a minute of the 1024 MB pass. |
+
+The run before the pass had no access line yet. To compare the two runs, use the p99 of the Lambda
+`REPORT` duration. It covers every invocation of the verify function, `begin` included:
+
+| Memory | Before | After |
+| --- | --- | --- |
+| 256 MB | 2034 ms | 2034 ms |
+| 1024 MB | 542 ms | 529 ms |
+| 1769 MB | 394 ms | 382 ms |
+
+What the numbers say:
+
+- **At the same memory size, the code changes moved latency very little.** The argon2id PIN check
+  dominates the verify route.
+- **The gain comes from memory.** From 256 MB to 1024 MB, the verify p50 fell from about 1.65 s to
+  0.39 s.
+- **1024 MB stays.** 1769 MB saves about 130 ms more at p50, but each millisecond costs 73% more.
+- **Every 429 came from Lambda, not from the app's limiter.** In both runs the reason was
+  `ConcurrentInvocationLimitExceeded`: this account allows 40 concurrent executions (see
+  [Before prod](#before-prod)). At 1024 MB that quota is the ceiling above about 30/s.
+- **The few 429s at 20/s in the after run came from bursts.** Concurrency reached 40 even though the
+  mean need is about 8. The baseline at the same point had none. The stalled DNS lookups on the
+  client most likely released requests together.
+
+### Why the whole-pass 1024 MB number is wrong
+
+The owner's WSL clock was about one minute behind during the after run. The script builds its log
+windows from that clock. So the 1024 MB window started a minute early and caught the last minute
+of the 256 MB pass, whose PIN checks took about 1.6 s. The per-minute table above leaves those
+minutes out.
+
+Since then, the script:
+
+- compares its clock with the server's `Date` header;
+- refuses to run when they differ by more than 5 s;
+- prints the verify route per minute itself.
+
+### Client side
+
+These latencies were measured on the owner's machine and include the network. Each cell is
+`p50 / p95 / p99` in milliseconds. The 429, 5xx and Dropped columns are counts over all routes.
+
+Before the pass:
 
 | Memory | Rate | Begin PIN | Begin passkey | Verify PIN | Verify passkey | 429 | 5xx | Dropped |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 256 MB | 5/s | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) |
-| 256 MB | 10/s | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) |
-| 256 MB | 20/s | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) |
-| 1024 MB | 5/s | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) |
-| 1024 MB | 10/s | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) |
-| 1024 MB | 20/s | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) |
-| 1769 MB | 5/s | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) |
-| 1769 MB | 10/s | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) |
-| 1769 MB | 20/s | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) | pending (baseline) |
+| 256 MB | 5/s | 175 / 649 / 944 | 292 / 627 / 971 | 1953 / 2276 / 2596 | 233 / 371 / 597 | 0 | 0 | 0 |
+| 256 MB | 10/s | 292 / 640 / 894 | 172 / 621 / 899 | 1905 / 2290 / 2617 | 139 / 537 / 643 | 0 | 1 | 2 |
+| 256 MB | 20/s | 317 / 1592 / 5579 | 173 / 1687 / 6127 | 1878 / 2593 / 3966 | 154 / 953 / 2007 | 288 | 0 | 48 |
+| 1024 MB | 5/s | 311 / 701 / 1104 | 283 / 623 / 773 | 591 / 923 / 1262 | 269 / 507 / 611 | 0 | 0 | 0 |
+| 1024 MB | 10/s | 299 / 815 / 1347 | 295 / 876 / 1373 | 595 / 994 / 1626 | 282 / 642 / 1015 | 0 | 0 | 0 |
+| 1024 MB | 20/s | 275 / 630 / 841 | 288 / 637 / 833 | 578 / 870 / 1049 | 240 / 538 / 729 | 0 | 0 | 5 |
+| 1769 MB | 5/s | 287 / 612 / 948 | 259 / 628 / 848 | 365 / 666 / 954 | 118 / 375 / 666 | 0 | 0 | 0 |
+| 1769 MB | 10/s | 287 / 631 / 929 | 264 / 609 / 806 | 356 / 679 / 972 | 174 / 589 / 714 | 0 | 0 | 0 |
+| 1769 MB | 20/s | 273 / 665 / 931 | 264 / 753 / 983 | 372 / 760 / 1051 | 190 / 643 / 924 | 0 | 0 | 2 |
 
-After the performance pass (verify at 1024 MB, the code changes deployed):
+The one 5xx at 256 MB and 10/s was a PIN check that hit the function's 10 s timeout.
+
+After the pass:
 
 | Memory | Rate | Begin PIN | Begin passkey | Verify PIN | Verify passkey | 429 | 5xx | Dropped |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1024 MB | 5/s | pending (after) | pending (after) | pending (after) | pending (after) | pending (after) | pending (after) | pending (after) |
-| 1024 MB | 10/s | pending (after) | pending (after) | pending (after) | pending (after) | pending (after) | pending (after) | pending (after) |
-| 1024 MB | 20/s | pending (after) | pending (after) | pending (after) | pending (after) | pending (after) | pending (after) | pending (after) |
+| 256 MB | 5/s | 320 / 723 / 1749 | 304 / 832 / 2307 | 1955 / 2471 / 2776 | 290 / 682 / 915 | 0 | 0 | 0 |
+| 256 MB | 10/s | 313 / 877 / 1373 | 313 / 731 / 1018 | 1996 / 2556 / 2917 | 217 / 721 / 1214 | 0 | 0 | 0 |
+| 256 MB | 20/s | 333 / 833 / 1237 | 314 / 831 / 1081 | 1972 / 2466 / 2788 | 206 / 698 / 1193 | 234 | 0 | 22 |
+| 1024 MB | 5/s | 313 / 698 / 1248 | 301 / 684 / 997 | 592 / 943 / 1828 | 221 / 628 / 1191 | 0 | 0 | 0 |
+| 1024 MB | 10/s | 315 / 757 / 999 | 293 / 746 / 988 | 602 / 1004 / 1329 | 199 / 672 / 1002 | 0 | 0 | 0 |
+| 1024 MB | 20/s | 297 / 872 / 1215 | 299 / 885 / 1418 | 600 / 1205 / 1656 | 257 / 952 / 1301 | 5 | 0 | 5 |
+| 1769 MB | 5/s | 327 / 1161 / 2320 | 365 / 1222 / 2342 | 424 / 1142 / 1565 | 266 / 923 / 1384 | 0 | 0 | 0 |
+| 1769 MB | 10/s | 358 / 995 / 1633 | 371 / 975 / 1515 | 410 / 969 / 1430 | 279 / 886 / 1296 | 0 | 0 | 1 |
+| 1769 MB | 20/s | 354 / 1450 / 2495 | 403 / 1464 / 2669 | 425 / 1213 / 1936 | 277 / 1238 / 1698 | 68 | 0 | 8 |
 
 ## argon2 on arm64 and amd64
 
