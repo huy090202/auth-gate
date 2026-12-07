@@ -151,6 +151,14 @@ for app in console portal; do
     ok "$app: local --replace is a usage error (exit 2)"
   else nok "$app: local --replace (rc=$rc)"; fi
 
+  # Why: --replace overwrites the live client key with --overwrite. Prod's names never change, so
+  # it must be refused before any AWS call, even with a stored key and the right confirmation.
+  export STORED=1
+  run "$app" "replace auth-gate-$app-prod" prod --replace
+  if [ "$rc" -eq 2 ] && [ ! -s "$CALLS" ] && grep -q "refuses prod --replace" "$tmp/out"; then
+    ok "$app: prod --replace is refused before any AWS call"
+  else nok "$app: prod --replace (rc=$rc)"; cat "$CALLS" "$tmp/out"; fi
+
   # Why: the prod rollout registers both apps on prod. Before, the target was fixed to stg, so
   # `register-client.sh prod` was a usage error and the runbook had no command that worked.
   export STORED=0 DOMAINSET=1 HOST="$host.authgatehq.com"

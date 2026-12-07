@@ -39,7 +39,22 @@ else
     --backup-arn "$backup_arn" >/dev/null || die "restore failed"
 fi
 echo "restoring into $target"
-aws dynamodb wait table-exists --region "$REGION" --table-name "$target" || die "$target did not become ACTIVE"
+# Poll for ACTIVE ourselves: the CLI waiter gives up after 500 s, and a big table takes longer.
+# RESTORE_POLL_SECONDS (default 20) and RESTORE_MAX_POLLS (default 180, one hour) exist for tests.
+poll="${RESTORE_POLL_SECONDS:-20}" max="${RESTORE_MAX_POLLS:-180}" i=0 status=""
+while :; do
+  status="$(aws dynamodb describe-table --region "$REGION" --table-name "$target" \
+    --query Table.TableStatus --output text 2>/dev/null)" || status=""
+  [ "$status" != ACTIVE ] || break
+  i=$((i + 1))
+  if [ "$i" -ge "$max" ]; then
+    echo "table $target" >&2
+    echo "still $status after $((max * poll)) s; the restore goes on. Resume with: aws dynamodb wait table-exists --region $REGION --table-name $target" >&2
+    echo "then count: aws dynamodb scan --region $REGION --table-name $target --select COUNT --query Count --output text" >&2
+    die "$target is not ACTIVE yet"
+  fi
+  sleep "$poll"
+done
 n="$(aws dynamodb scan --region "$REGION" --table-name "$target" --select COUNT --query 'Count' --output text)" \
   || die "cannot count items in $target"
 echo "table $target"
