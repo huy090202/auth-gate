@@ -7,9 +7,16 @@ set -euo pipefail
 # shellcheck source-path=SCRIPTDIR
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+prod=0
+case "${1:-}" in
+  "") ;;
+  --prod) prod=1 ;;
+  *) die "usage: purge.sh [--prod]" ;;
+esac
+[ "$#" -le 1 ] || die "usage: purge.sh [--prod]"
+
 echo "This destroys the Console's table: every admin account and the audit trail, with the site and two parameters."
-read -r -p "Type '$STACK' to delete the stack, its table, its bucket contents and SSM parameters: " answer
-[[ "$answer" == "$STACK" ]] || die "confirmation did not match; nothing deleted"
+purge_confirm "$STACK" "$prod" "the stack, its table, its bucket contents and SSM parameters"
 
 # Read before the stack goes: the hint at the end needs the real client id.
 client_id="$(output "$STACK" AuthGateClientId 2>/dev/null || true)"

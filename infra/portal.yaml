@@ -48,6 +48,14 @@ Parameters:
     Type: String
     MinLength: 1
     Description: The Cloudflare Turnstile site key (public).
+  ReservedConcurrency:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: >-
+      Concurrent executions reserved for the Portal; 0 reserves none. Set by the deploy script on
+      prod only: Lambda refuses a reservation that would take unreserved concurrency below
+      its minimum, which would roll back the deploy.
   WebAclArn:
     Type: String
     Default: none
@@ -57,6 +65,8 @@ Parameters:
       Set by the deploy script from SSM; the WAF is off unless the owner turns it on.
 
 Conditions:
+  IsStg: !Equals [!Ref Stage, stg]
+  HasReservedConcurrency: !Not [!Equals [!Ref ReservedConcurrency, 0]]
   HasDomain: !Not [!Equals [!Ref DomainName, ""]]
   HasWaf: !Not [!Equals [!Ref WebAclArn, none]]
   HasClientId: !Not [!Equals [!Ref AuthGateClientId, ""]]
@@ -106,13 +116,17 @@ Resources:
       # As the Console's (infra/console.yaml): room for a factor read and a write at 10 s
       # each, which keeps the first-factor lease's write inside it.
       Timeout: 24
-      # No reserved concurrency: the account quota is small and a fixed reservation is a
-      # cost of its own. The per-IP and per-account limiters are the guard.
+      ReservedConcurrentExecutions: !If [HasReservedConcurrency, !Ref ReservedConcurrency, !Ref AWS::NoValue]
+      # Reserved on prod only (reserved_concurrency in scripts/domain/lib.sh); other stages
+      # reserve none. The per-IP and per-account limiters are the guard either way.
       FunctionUrlConfig:
         AuthType: NONE
       # The ceiling on this role: a right added below must also be in
       # infra/role-boundary.json, or it is denied at run time.
-      PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/auth-gate-boundary
+      PermissionsBoundary: !If
+        - IsStg
+        - !Sub arn:aws:iam::${AWS::AccountId}:policy/auth-gate-boundary
+        - !Sub arn:aws:iam::${AWS::AccountId}:policy/auth-gate-boundary-${Stage}
       Environment:
         Variables:
           STAGE: !Ref Stage
@@ -396,6 +410,7 @@ Resources:
       # The deployer may change only distributions with this tag (infra/deployer-policy-edge.json).
       Tags:
         - { Key: app, Value: auth-gate }
+        - { Key: stage, Value: !Ref Stage }
       DistributionConfig:
         Enabled: true
         Comment: !Sub auth-gate portal ${Stage}

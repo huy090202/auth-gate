@@ -82,14 +82,18 @@ params=("Stage=$STAGE" "AuthGateBaseUrl=${authgate_url%/}" "PortalUrl=${portal_u
 [[ -z "$DOMAIN" ]] || params+=("DomainName=$(app_host admin)" "CertificateArn=$CERT_ARN")
 # The WAF switch (read above): always passed, none when off. sam rejects empty overrides and an omitted one keeps the previous value, so only the sentinel detaches a web ACL.
 params+=("WebAclArn=${web_acl_arn:-none}")
-# The same for CONSOLE_RESERVED_CONCURRENCY (0 reserves none): unset, a create gets the
+# CONSOLE_RESERVED_CONCURRENCY (0 reserves none) wins on any stage; otherwise prod reserves its
+# own value (reserved_concurrency in scripts/domain/lib.sh). Neither set: a create gets the
 # template default 0 and an update keeps the previous value.
+reserved="$(reserved_concurrency console)" || exit 1
 if [[ -n "${CONSOLE_RESERVED_CONCURRENCY:-}" ]]; then
   [[ "$CONSOLE_RESERVED_CONCURRENCY" =~ ^[0-9]+$ ]] || die "CONSOLE_RESERVED_CONCURRENCY must be a whole number"
   params+=("ReservedConcurrency=$CONSOLE_RESERVED_CONCURRENCY")
+elif [[ -n "$reserved" ]]; then
+  params+=("ReservedConcurrency=$reserved")
 fi
 # The SAM bucket is shared by every project in the account; the deployer may write only
-# under auth-gate-* in it (infra/deployer-policy.json).
+# under its own <stack>/ prefix in it (infra/deployer-policy.json).
 sam deploy --template-file "$ROOT/infra/console.yaml" \
   --stack-name "$STACK" --region "$REGION" \
   --capabilities CAPABILITY_IAM --resolve-s3 --s3-prefix "$STACK" \
@@ -109,7 +113,8 @@ aws cloudfront create-invalidation --distribution-id "$dist" --paths '/*' >/dev/
 echo "invalidated $dist"
 
 echo "BaseUrl: $(output "$STACK" BaseUrl)"
-echo "RawConsoleUrl: $(output "$STACK" RawConsoleUrl)"
+# The repository is public and CI logs are too: the raw Function URL of prod stays out of them.
+if [ "${CI:-}" != true ] || [ "$STAGE" != prod ]; then echo "RawConsoleUrl: $(output "$STACK" RawConsoleUrl)"; fi
 if [[ -z "$public_url" ]]; then
   echo "PublicBaseUrl was empty on this pass (the domain did not exist): deploy again to set it; avatar uploads fail on CORS until then."
 fi

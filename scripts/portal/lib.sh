@@ -12,6 +12,10 @@ export STAGE REGION STACK AUTHGATE_STACK PARAM_PREFIX ROOT
 
 die() { echo "error: $*" >&2; exit 1; }
 
+# shellcheck source=../lib/prod-guards.sh
+# shellcheck source-path=SCRIPTDIR
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/prod-guards.sh"
+
 # output <stack> <key> prints one stack output, or nothing when it is absent.
 output() {
   local v

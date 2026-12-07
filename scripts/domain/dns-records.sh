@@ -12,6 +12,9 @@ export STAGE
 # shellcheck source=../setup-and-deploy/lib.sh
 # shellcheck source-path=SCRIPTDIR
 . "$(dirname "${BASH_SOURCE[0]}")/../setup-and-deploy/lib.sh"
+# shellcheck source=lib.sh
+# shellcheck source-path=SCRIPTDIR
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 profile="${ADMIN_PROFILE:-default}"
 aws_() { aws --profile "$profile" "$@"; }
@@ -34,6 +37,7 @@ param() {
 
 domain="$(param domain)"
 [ -n "$domain" ] || die "no domain configured; run 00-cert.sh first"
+DOMAIN="$domain" # app_host reads DOMAIN
 cert_arn="$(param certificate-arn)"
 
 rows="$tmp/rows"
@@ -60,22 +64,24 @@ else
   fi
 fi
 
-# dist LABEL STACK: a CNAME to the stack's DistributionDomain output.
+# dist PREFIX STACK: a CNAME at app_host PREFIX (the zone-relative label; @ for the apex) to the
+# stack's DistributionDomain output.
 dist() {
-  local host
+  local host label=@
+  if [ "$1" != @ ]; then label="$(app_host "$1")"; label="${label%."$domain"}"; fi
   if ! host="$(aws_ --region "$REGION" cloudformation describe-stacks --stack-name "$2" \
     --query "Stacks[0].Outputs[?OutputKey=='DistributionDomain'].OutputValue" --output text 2>"$tmp/err")"; then
     if grep -q 'does not exist' "$tmp/err"; then
-      row "$1" CNAME "pending (stack $2 not deployed)"
+      row "$label" CNAME "pending (stack $2 not deployed)"
       return 0
     fi
     cat "$tmp/err" >&2
     die "describing stack $2 failed"
   fi
   if [ -z "$host" ] || [ "$host" = None ]; then
-    row "$1" CNAME "pending (stack $2 has no DistributionDomain output)"
+    row "$label" CNAME "pending (stack $2 has no DistributionDomain output)"
   else
-    row "$1" CNAME "$host"
+    row "$label" CNAME "$host"
   fi
 }
 dist api "auth-gate-$STAGE"

@@ -8,7 +8,8 @@
       "Resource": "*",
       "Condition": {
         "StringEquals": {
-          "aws:RequestTag/app": "auth-gate"
+          "aws:RequestTag/app": "auth-gate",
+          "aws:RequestTag/stage": "${STAGE}"
         }
       }
     },
@@ -29,12 +30,13 @@
       "Resource": "arn:aws:cloudfront::826113468815:distribution/*",
       "Condition": {
         "StringEquals": {
-          "aws:ResourceTag/app": "auth-gate"
+          "aws:ResourceTag/app": "auth-gate",
+          "aws:ResourceTag/stage": "${STAGE}"
         }
       }
     },
     {
-      "Sid": "DistributionPolicies",
+      "Sid": "AccountWideCloudFrontPoliciesCannotBeTaggedSoNoStageScope",
       "Effect": "Allow",
       "Action": [
         "cloudfront:CreateCachePolicy",
@@ -64,7 +66,7 @@
       "Sid": "ReadTheWebAcl",
       "Effect": "Allow",
       "Action": "wafv2:GetWebACL",
-      "Resource": "arn:aws:wafv2:us-east-1:826113468815:global/webacl/auth-gate-*/*"
+      "Resource": "arn:aws:wafv2:us-east-1:826113468815:global/webacl/auth-gate-${STAGE}/*"
     },
     {
       "Sid": "AttachTheWebAcl",
@@ -76,7 +78,8 @@
       "Resource": "arn:aws:cloudfront::826113468815:distribution/*",
       "Condition": {
         "StringEquals": {
-          "aws:ResourceTag/app": "auth-gate"
+          "aws:ResourceTag/app": "auth-gate",
+          "aws:ResourceTag/stage": "${STAGE}"
         }
       }
     },
@@ -93,10 +96,14 @@
         "cloudfront:UntagResource",
         "cloudfront:ListTagsForResource"
       ],
-      "Resource": "arn:aws:cloudfront::826113468815:function/auth-gate-*"
+      "Resource": [
+        "arn:aws:cloudfront::826113468815:function/auth-gate-${STAGE}-*",
+        "arn:aws:cloudfront::826113468815:function/auth-gate-console-${STAGE}-*",
+        "arn:aws:cloudfront::826113468815:function/auth-gate-portal-${STAGE}-*"
+      ]
     },
     {
-      "Sid": "TheCertificate",
+      "Sid": "AccountWideCertificatesHaveNoResourceScope",
       "Effect": "Allow",
       "Action": [
         "acm:RequestCertificate",

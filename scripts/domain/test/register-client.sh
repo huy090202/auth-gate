@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hermetic test for `register-client.sh stg [--replace]` of the Console and the Portal: stub
+# Hermetic test for `register-client.sh stg|prod [--replace]` of the Console and the Portal: stub
 # `aws` and `curl` first in PATH, scripts copied into a scratch tree. Nothing reaches AWS, and
 # ~/.aws is never read. Calls are recorded; secrets must never appear in any argv.
 set -euo pipefail
@@ -8,6 +8,8 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home" "$tmp/tree/scripts/domain"
+mkdir -p "$tmp/tree/scripts/lib"
+cp "$root/scripts/lib/prod-guards.sh" "$tmp/tree/scripts/lib/"
 cp "$root/scripts/domain/lib.sh" "$tmp/tree/scripts/domain/"
 for app in console portal; do
   mkdir -p "$tmp/tree/scripts/$app"
@@ -28,9 +30,9 @@ case "$args" in
   *" sts "*) echo '{}' ;;
   *" ssm get-parameter "*)
     case "$args" in
-      *"/credo/auth-gate/stg/domain "*) [ "$DOMAINSET" = 1 ] && echo authgatehq.com || notfound ;;
-      *"/credo/auth-gate/stg/certificate-arn "*) echo arn:aws:acm:us-east-1:111122223333:certificate/abc ;;
-      *"/credo/auth-gate/stg/admin-key "*) echo "$ADMIN_SECRET" ;;
+      *"/credo/auth-gate/"*"/domain "*) [ "$DOMAINSET" = 1 ] && echo authgatehq.com || notfound ;;
+      *"/credo/auth-gate/"*"/certificate-arn "*) echo arn:aws:acm:us-east-1:111122223333:certificate/abc ;;
+      *"/credo/auth-gate/"*"/admin-key "*) echo "$ADMIN_SECRET" ;;
       *authgate-client-key*) [ "$STORED" = 1 ] && echo '{}' || notfound ;;
       *) echo "stub: unexpected parameter: $args" >&2; exit 255 ;;
     esac ;;
@@ -38,7 +40,7 @@ case "$args" in
   *" ssm put-parameter "*) ;;
   *" cloudformation describe-stacks "*)
     case "$args" in
-      *"--stack-name auth-gate-stg "*) echo "https://api.example" ;;
+      *"--stack-name auth-gate-stg "* | *"--stack-name auth-gate-prod "*) echo "https://api.example" ;;
       *AuthGateClientId*) echo "old-client-id" ;;
       *) echo "https://$HOST" ;;
     esac ;;
@@ -91,7 +93,7 @@ puts() { grep -c 'ssm put-parameter' "$CALLS" || true; }
 for app in console portal; do
   case "$app" in console) host="admin" ;; portal) host="portal" ;; esac
   stack="auth-gate-$app-stg"
-  export DOMAINSET=1 STORED=1 HOST="$host.authgatehq.com"
+  export DOMAINSET=1 STORED=1 HOST="$host-stg.authgatehq.com"
 
   run "$app" "" stg
   if [ "$rc" -ne 0 ] && [ "$(posts)" -eq 0 ] && [ "$(puts)" -eq 0 ] && grep -q -e "--replace" "$tmp/out"; then
@@ -106,8 +108,8 @@ for app in console portal; do
   run "$app" "replace $stack" stg --replace
   if [ "$rc" -eq 0 ] && [ "$(posts)" -eq 1 ] && [ "$(puts)" -eq 1 ] \
     && grep -q -e '--overwrite' <<<"$(grep 'ssm put-parameter' "$CALLS")" \
-    && [ "$(jq -r .rpId "$BODY_COPY")" = "$host.authgatehq.com" ] \
-    && [ "$(jq -r '.origins[0]' "$BODY_COPY")" = "https://$host.authgatehq.com" ] \
+    && [ "$(jq -r .rpId "$BODY_COPY")" = "$host-stg.authgatehq.com" ] \
+    && [ "$(jq -r '.origins[0]' "$BODY_COPY")" = "https://$host-stg.authgatehq.com" ] \
     && [ "$(patches)" -eq 1 ] && [ "$(jq -c . "$PATCH_COPY")" = '{"rateLimit":{"burst":1000,"perSecond":500}}' ] \
     && [ "$(grep -n -e '-X POST' "$CALLS" | cut -d: -f1)" -lt "$(grep -n -e '-X PATCH' "$CALLS" | cut -d: -f1)" ] \
     && grep -q -e 'api/clients/new-client-id' "$CALLS" \
@@ -138,7 +140,7 @@ for app in console portal; do
     ok "$app: no domain configured: --replace works without the host check"
   else nok "$app: no-domain replace (rc=$rc)"; cat "$tmp/out"; fi
 
-  export STORED=0 DOMAINSET=1 HOST="$host.authgatehq.com"
+  export STORED=0 DOMAINSET=1 HOST="$host-stg.authgatehq.com"
   run "$app" "" stg --replace
   if [ "$rc" -eq 0 ] && [ "$(posts)" -eq 1 ] && ! grep -q "Type 'replace" "$tmp/out"; then
     ok "$app: --replace with no stored key registers without a prompt"
@@ -148,6 +150,26 @@ for app in console portal; do
   if [ "$rc" -eq 2 ] && [ "$(posts)" -eq 0 ]; then
     ok "$app: local --replace is a usage error (exit 2)"
   else nok "$app: local --replace (rc=$rc)"; fi
+
+  # Why: --replace overwrites the live client key with --overwrite. Prod's names never change, so
+  # it must be refused before any AWS call, even with a stored key and the right confirmation.
+  export STORED=1
+  run "$app" "replace auth-gate-$app-prod" prod --replace
+  if [ "$rc" -eq 2 ] && [ ! -s "$CALLS" ] && grep -q "refuses prod --replace" "$tmp/out"; then
+    ok "$app: prod --replace is refused before any AWS call"
+  else nok "$app: prod --replace (rc=$rc)"; cat "$CALLS" "$tmp/out"; fi
+
+  # Why: the prod rollout registers both apps on prod. Before, the target was fixed to stg, so
+  # `register-client.sh prod` was a usage error and the runbook had no command that worked.
+  export STORED=0 DOMAINSET=1 HOST="$host.authgatehq.com"
+  run "$app" "" prod
+  if [ "$rc" -eq 0 ] && [ "$(posts)" -eq 1 ] \
+    && [ "$(jq -r .rpId "$BODY_COPY")" = "$host.authgatehq.com" ] \
+    && grep -q "/credo/auth-gate-$app/prod/authgate-client-key" "$tmp/out" \
+    && grep -q "/credo/auth-gate/prod/admin-key" "$CALLS" \
+    && ! grep -q "/credo/auth-gate/stg/" "$CALLS"; then
+    ok "$app: prod registers on the bare host, reads prod's admin key, writes prod's SSM path"
+  else nok "$app: prod target (rc=$rc)"; cat "$CALLS" "$tmp/out"; fi
 done
 
 exit "$fail"

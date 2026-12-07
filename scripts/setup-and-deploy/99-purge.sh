@@ -5,9 +5,16 @@ set -euo pipefail
 # shellcheck source-path=SCRIPTDIR
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+prod=0
+case "${1:-}" in
+  "") ;;
+  --prod) prod=1 ;;
+  *) die "usage: 99-purge.sh [--prod]" ;;
+esac
+[ "$#" -le 1 ] || die "usage: 99-purge.sh [--prod]"
+
 echo "This destroys AuthGate's table: every client and every user's factors, with the three parameters."
-read -r -p "Type '$STACK' to delete the stack, its table and its SSM parameters: " answer
-[ "$answer" = "$STACK" ] || die "confirmation did not match; nothing deleted"
+purge_confirm "$STACK" "$prod" "the stack, its table and its SSM parameters"
 
 # Deletion protection fails the stack delete, so it goes off here, after the typed confirmation
 # and just before the delete. The table is named after the stack (infra/template.yaml). On a

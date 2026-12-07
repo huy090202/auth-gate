@@ -6,7 +6,8 @@ factor for one of your users, and later to verify it. A verification answers wit
 ES256 token signed by AWS KMS, which your backend checks locally against the published keys.
 Browsers never call AuthGate; only backends do, each with its own client key.
 
-It runs on AWS Lambda behind CloudFront:
+It runs on AWS Lambda behind CloudFront. These are the prod names; stg, where every merge to `main`
+lands first, uses `api-stg.`, `admin-stg.` and `portal-stg.` on the same domain:
 
 | What | Where |
 | --- | --- |
@@ -76,9 +77,15 @@ are React, Vite and Mantine, in English and Vietnamese.
 
 ## Security and operations
 
-- Every merge to `main` deploys from GitHub Actions through an OIDC role, so CI holds no
+- Every merge to `main` deploys stg from GitHub Actions through an OIDC role, so CI holds no
   long-lived AWS key, and a permissions boundary caps every role the deployer can create
   ([deploy and CI](docs/reference/deploy.md)).
+- Prod is a second stage in the same account, with its own tables, KMS key, parameters, deploy role
+  and permissions boundary, so stg's deploy identities cannot change it. It deploys only when the
+  owner runs `deploy-prod.yml` by hand: a gate lets through a commit on `main` whose stg deploy
+  passed, and every table is backed up first. Backups, a restore script and alarms to email come
+  with it ([Prod](docs/reference/deploy.md#prod); the one-time
+  [rollout runbook](docs/runbooks/rollout-prod.md)). No reset, prune or load-test script runs on it.
 - Rollout of the operator's side, before its merge, under the admin profile: run
   `AWS_PROFILE=default scripts/portal/operator-key.sh`, then rerun
   `ADMIN_PROFILE=default scripts/setup-and-deploy/00-deployer.sh`
@@ -147,6 +154,7 @@ tooling.
 | --- | --- |
 | Reference | [API](docs/reference/api.md) · [Console](docs/reference/console.md) · [Portal](docs/reference/portal.md) · [Deploy and CI](docs/reference/deploy.md) · [Custom domain and mail](docs/reference/custom-domain.md) · [Development](docs/reference/development.md) |
 | Rollouts already run on stg, kept as a record | [Tenant-aware AuthGate (P1)](docs/runbooks/rollout-p1.md) · [The Portal (P2)](docs/runbooks/rollout-p2.md) · [The custom domain](docs/runbooks/rollout-custom-domain.md) |
+| The prod rollout, run once by the owner | [Rollout of prod](docs/runbooks/rollout-prod.md) |
 | Decisions | [`docs/memo/`](docs/memo/), one per file |
 | Designs and plans | [`docs/superpowers/`](docs/superpowers/) |
 | Worktree tooling | [`docs/infra/`](docs/infra/00-overview.md) |
@@ -169,6 +177,7 @@ internal/portal/     Portal: accounts, sessions, workspaces, clients, mail, avat
 console-web/  portal-web/   the web apps: React, Vite, Mantine, EN/VI strings
 packages/web-kit/   shared web code (theme, UI parts, API client, i18n, WebAuthn) for the Console and the Portal
 infra/template.yaml  SAM: three functions, table, KMS key, CloudFront door
+infra/ops.yaml       SAM: prod's alarms and their SNS topic
 infra/console.yaml   SAM: the Console stack
 infra/portal.yaml    SAM: the Portal stack
 infra/*.json         deployer policy and the permissions boundary
@@ -176,6 +185,9 @@ scripts/setup-and-deploy/  the manual deploy and smoke steps
 scripts/console/     the Console's deploy, register, admin, smoke and purge steps
 scripts/portal/      the Portal's deploy, register, smoke and purge steps
 scripts/domain/      the SES identity and the DNS records the custom domain needs
+scripts/backup/      prod's backup before a deploy, restore to a new table, and copy-back
+scripts/ops/         the prod alarm stack (SNS email)
+scripts/ci/          the CI role, the preflight, and the prod gate
 bruno/  bruno-console/  bruno-portal/  integration collections (AuthGate; the Console API; the Portal API)
 docs/reference/      how each part works and is deployed
 docs/runbooks/       the rollouts run on stg, step by step

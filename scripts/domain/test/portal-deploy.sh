@@ -12,6 +12,8 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home" "$tmp/tree/scripts/portal" "$tmp/tree/scripts/domain" "$tmp/tree/scripts/waf"
 cp "$root/scripts/portal/lib.sh" "$root/scripts/portal/deploy.sh" "$tmp/tree/scripts/portal/"
+mkdir -p "$tmp/tree/scripts/lib"
+cp "$root/scripts/lib/prod-guards.sh" "$tmp/tree/scripts/lib/"
 cp "$root/scripts/domain/lib.sh" "$tmp/tree/scripts/domain/"
 cp "$root/scripts/waf/lib.sh" "$tmp/tree/scripts/waf/"
 export HOME="$tmp/home" AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
@@ -52,18 +54,18 @@ args=" $* "
 case "$args" in
   *" ssm get-parameter "*)
     case "$args" in
-      *"/credo/auth-gate/t/domain "*)
+      *"/credo/auth-gate/"*"/domain "*)
         if [ "$SCENARIO" = absent ]; then
           echo "An error occurred (ParameterNotFound) when calling the GetParameter operation" >&2; exit 254
         fi
         echo authgatehq.com ;;
-      *"/credo/auth-gate/t/waf-acl-arn "*)
+      *"/credo/auth-gate/"*"/waf-acl-arn "*)
         case "${WAF:-off}" in
           off) echo "An error occurred (ParameterNotFound) when calling the GetParameter operation" >&2; exit 254 ;;
           on) echo arn:aws:wafv2:us-east-1:111122223333:global/webacl/auth-gate-t/abc ;;
           *) echo "An error occurred (AccessDeniedException) when calling the GetParameter operation" >&2; exit 254 ;;
         esac ;;
-      *"/credo/auth-gate/t/certificate-arn "*) echo arn:aws:acm:us-east-1:111122223333:certificate/abc ;;
+      *"/credo/auth-gate/"*"/certificate-arn "*) echo arn:aws:acm:us-east-1:111122223333:certificate/abc ;;
       *) echo stub ;;
     esac ;;
   *" acm describe-certificate "*) echo ISSUED ;;
@@ -105,5 +107,15 @@ if grep -q 'WebAclArn=arn:aws:wafv2:us-east-1:111122223333:global/webacl/auth-ga
 
 WAF=broken run_full absent
 if [ ! -s "$SAM_LOG" ]; then ok "WAF switch unreadable: dies before sam deploy"; else nok "WAF switch unreadable did not stop the deploy"; cat "$SAM_LOG"; fi
+
+# Why: prod's reservation is what stops a stg load test starving prod; stg must keep the
+# unreserved pool.
+for stage in prod stg dev; do
+  WAF=off STAGE=$stage run_full absent
+  got="$(grep -o -e '[A-Za-z]*ReservedConcurrency=[0-9]*' "$SAM_LOG" | tr '\n' ' ' || true)"
+  if [ "$stage" = prod ]; then want="ReservedConcurrency=10 "; else want=""; fi
+  if [ -s "$SAM_LOG" ] && [ "$got" = "$want" ]; then ok "STAGE=$stage: reserved concurrency '$got'"
+  else nok "STAGE=$stage: reserved concurrency '$got', want '$want'"; cat "$SAM_LOG" "$tmp/out"; fi
+done
 
 exit "$fail"

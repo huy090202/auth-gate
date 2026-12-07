@@ -8,7 +8,12 @@
 #   domain_config   sets DOMAIN and CERT_ARN from SSM. With no `domain` parameter both are
 #                   empty (deploy on the CloudFront address). With one, dies unless the
 #                   certificate-arn parameter exists and that ACM certificate is ISSUED.
-#   app_host PREFIX echoes PREFIX.DOMAIN, or DOMAIN for an empty prefix.
+#   app_host PREFIX echoes PREFIX.DOMAIN when STAGE is prod, PREFIX-STAGE.DOMAIN for any other
+#                   stage, and DOMAIN for an empty prefix (the apex is the same in every stage).
+#   reserved_concurrency FN
+#                   echoes the concurrency prod reserves for FN (verify|admin|jwks|portal|console:
+#                   100, 10, 10, 10, 10) when STAGE is prod, and nothing for any other stage, so
+#                   a stg load test cannot starve prod. Dies on any other FN.
 #   set_app_rate_limit API CLIENT_ID HEADERS_FILE TMPDIR
 #                   PATCHes the app client to burst 1000 and 500 a second (create ignores the
 #                   field). The admin key header comes from HEADERS_FILE, never argv. Dies when
@@ -51,7 +56,23 @@ domain_config() {
 }
 
 app_host() {
-  if [ -n "${1:-}" ]; then echo "$1.$DOMAIN"; else echo "$DOMAIN"; fi
+  if [ -z "${1:-}" ]; then
+    echo "$DOMAIN"
+  elif [ "$STAGE" = prod ]; then
+    echo "$1.$DOMAIN"
+  else
+    echo "$1-$STAGE.$DOMAIN"
+  fi
+}
+
+reserved_concurrency() {
+  local n
+  case "$1" in
+    verify) n=100 ;;
+    admin | jwks | portal | console) n=10 ;;
+    *) die "reserved_concurrency: unknown function '$1'" ;;
+  esac
+  [ "$STAGE" != prod ] || echo "$n"
 }
 
 set_app_rate_limit() {
@@ -60,5 +81,19 @@ set_app_rate_limit() {
   status="$(curl -sS --connect-timeout 5 --max-time 30 -o "$dir/limit-resp" -w '%{http_code}' -X PATCH "$api/api/clients/$client_id" \
     -H @"$headers" -H 'content-type: application/json' \
     --data-binary @"$dir/limit-body")" || status="network error"
-  [[ "$status" == 200 ]] || die "the client exists and its key is stored, but its rate limit is still the default (PATCH -> $status). Run: ADMIN_PROFILE=default STAGE=$STAGE scripts/perf/raise-app-limits.sh"
+  [[ "$status" == 200 ]] && return 0
+  if [ "$STAGE" = prod ]; then
+    # raise-app-limits.sh refuses prod, so print the PATCH by hand. The key is read by a builtin
+    # printf into a mode-600 file, so it is on no argv; the client id is a placeholder.
+    cat >&2 <<EOF
+error: the client exists and its key is stored, but its rate limit is still the default (PATCH -> $status).
+raise-app-limits.sh refuses prod. Run by hand under admin, with the client id of the app:
+  umask 077; h="\$(mktemp)"
+  printf 'x-internal-access-key: %s\\n' "\$(aws ssm get-parameter --profile default --region $REGION --name /credo/auth-gate/prod/admin-key --with-decryption --query Parameter.Value --output text)" >"\$h"
+  curl -sS -X PATCH "$api/api/clients/<client-id>" -H @"\$h" -H 'content-type: application/json' \\
+    --data '{"rateLimit":{"burst":1000,"perSecond":500}}'; rm -f "\$h"
+EOF
+    exit 1
+  fi
+  die "the client exists and its key is stored, but its rate limit is still the default (PATCH -> $status). Run: ADMIN_PROFILE=default STAGE=$STAGE scripts/perf/raise-app-limits.sh"
 }

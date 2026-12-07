@@ -1,16 +1,80 @@
 [
   {
-    "ID": "auth-gate-artifacts-expire",
+    "ID": "auth-gate-artifacts-expire-stg",
     "Status": "Enabled",
-    "Filter": { "Prefix": "auth-gate-" },
-    "Expiration": { "Days": 30 },
-    "NoncurrentVersionExpiration": { "NoncurrentDays": 7 },
-    "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 7 }
+    "Filter": {
+      "Prefix": "auth-gate-stg/"
+    },
+    "Expiration": {
+      "Days": 30
+    },
+    "NoncurrentVersionExpiration": {
+      "NoncurrentDays": 7
+    },
+    "AbortIncompleteMultipartUpload": {
+      "DaysAfterInitiation": 7
+    }
   },
   {
-    "ID": "auth-gate-artifacts-markers",
+    "ID": "auth-gate-artifacts-markers-stg",
     "Status": "Enabled",
-    "Filter": { "Prefix": "auth-gate-" },
-    "Expiration": { "ExpiredObjectDeleteMarker": true }
+    "Filter": {
+      "Prefix": "auth-gate-stg/"
+    },
+    "Expiration": {
+      "ExpiredObjectDeleteMarker": true
+    }
+  },
+  {
+    "ID": "auth-gate-artifacts-expire-console-stg",
+    "Status": "Enabled",
+    "Filter": {
+      "Prefix": "auth-gate-console-stg/"
+    },
+    "Expiration": {
+      "Days": 30
+    },
+    "NoncurrentVersionExpiration": {
+      "NoncurrentDays": 7
+    },
+    "AbortIncompleteMultipartUpload": {
+      "DaysAfterInitiation": 7
+    }
+  },
+  {
+    "ID": "auth-gate-artifacts-markers-console-stg",
+    "Status": "Enabled",
+    "Filter": {
+      "Prefix": "auth-gate-console-stg/"
+    },
+    "Expiration": {
+      "ExpiredObjectDeleteMarker": true
+    }
+  },
+  {
+    "ID": "auth-gate-artifacts-expire-portal-stg",
+    "Status": "Enabled",
+    "Filter": {
+      "Prefix": "auth-gate-portal-stg/"
+    },
+    "Expiration": {
+      "Days": 30
+    },
+    "NoncurrentVersionExpiration": {
+      "NoncurrentDays": 7
+    },
+    "AbortIncompleteMultipartUpload": {
+      "DaysAfterInitiation": 7
+    }
+  },
+  {
+    "ID": "auth-gate-artifacts-markers-portal-stg",
+    "Status": "Enabled",
+    "Filter": {
+      "Prefix": "auth-gate-portal-stg/"
+    },
+    "Expiration": {
+      "ExpiredObjectDeleteMarker": true
+    }
   }
 ]

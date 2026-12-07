@@ -1,0 +1,251 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  auth-gate: prod alarms to an SNS email topic. Deployed by scripts/ops/deploy.sh after the apps.
+  Holds the topic, its email subscription, two metric filters on verify's log, and 10 alarms.
+
+# Choices the spec leaves open (all conservative):
+#  - Every alarm has one 5 minute period and one evaluation period: the spec's thresholds are
+#    "per 5 min", so a single breach alarms.
+#  - TreatMissingData is notBreaching on every alarm: a quiet function sends no data.
+#  - Every alarm notifies on ALARM and on OK.
+#  - Every alarm has an explicit AlarmName auth-gate-${Stage}-<what>: infra/ops-policy.json
+#    grants CloudWatch rights only on that name pattern.
+#  - DynamoDB: ThrottledRequests is published per Operation, never for the table alone, so an
+#    alarm on the TableName dimension would sit in "no data" forever. The alarm sums the
+#    table-level ReadThrottleEvents and WriteThrottleEvents instead (a superset of throttled
+#    requests, so it can only fire earlier, never later).
+
+Parameters:
+  Stage:
+    Type: String
+    Default: prod
+    AllowedPattern: "[a-z0-9-]+"
+  AlarmEmail:
+    Type: String
+    AllowedPattern: "[^@ ]+@[^@ ]+"
+
+Resources:
+  Topic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub auth-gate-alarms-${Stage}
+      Subscription:
+        - { Protocol: email, Endpoint: !Ref AlarmEmail }
+
+  # Verify's access line is JSON ({"msg":"access","status":...}).
+  Verify5xxFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Sub /aws/lambda/auth-gate-${Stage}-verify
+      FilterPattern: "{ $.status >= 500 }"
+      MetricTransformations:
+        - { MetricNamespace: !Sub "AuthGate/${Stage}", MetricName: Verify5xx, MetricValue: "1" }
+
+  # The KMS Sign error reaches verify's "internal error" log line with this text
+  # (TestInternalErrorLogsThrottling).
+  KmsThrottlingFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Sub /aws/lambda/auth-gate-${Stage}-verify
+      FilterPattern: '"ThrottlingException"'
+      MetricTransformations:
+        - { MetricNamespace: !Sub "AuthGate/${Stage}", MetricName: KmsThrottling, MetricValue: "1" }
+
+  VerifyThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub auth-gate-${Stage}-throttles-verify
+      AlarmDescription: The Verify function was throttled
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - { Name: FunctionName, Value: !Sub "auth-gate-${Stage}-verify" }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Topic]
+      OKActions: [!Ref Topic]
+
+  AdminThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub auth-gate-${Stage}-throttles-admin
+      AlarmDescription: The Admin function was throttled
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - { Name: FunctionName, Value: !Sub "auth-gate-${Stage}-admin" }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Topic]
+      OKActions: [!Ref Topic]
+
+  JwksThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub auth-gate-${Stage}-throttles-jwks
+      AlarmDescription: The Jwks function was throttled
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - { Name: FunctionName, Value: !Sub "auth-gate-${Stage}-jwks" }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Topic]
+      OKActions: [!Ref Topic]
+
+  PortalThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub auth-gate-${Stage}-throttles-portal
+      AlarmDescription: The Portal function was throttled
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - { Name: FunctionName, Value: !Sub "auth-gate-portal-${Stage}" }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Topic]
+      OKActions: [!Ref Topic]
+
+  ConsoleThrottlesAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub auth-gate-${Stage}-throttles-console
+      AlarmDescription: The Console function was throttled
+      Namespace: AWS/Lambda
+      MetricName: Throttles
+      Dimensions:
+        - { Name: FunctionName, Value: !Sub "auth-gate-console-${Stage}" }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Topic]
+      OKActions: [!Ref Topic]
+
+  VerifyErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub auth-gate-${Stage}-errors-verify
+      AlarmDescription: The Verify function failed 5 or more times in 5 minutes
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Sub "auth-gate-${Stage}-verify" }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Topic]
+      OKActions: [!Ref Topic]
+
+  AdminErrorsAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub auth-gate-${Stage}-errors-admin
+      AlarmDescription: The Admin function failed 5 or more times in 5 minutes
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions:
+        - { Name: FunctionName, Value: !Sub "auth-gate-${Stage}-admin" }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Topic]
+      OKActions: [!Ref Topic]
+
+  Verify5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub auth-gate-${Stage}-verify-5xx
+      AlarmDescription: Verify answered 5 or more 5xx in 5 minutes
+      Namespace: !Sub "AuthGate/${Stage}"
+      MetricName: Verify5xx
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Topic]
+      OKActions: [!Ref Topic]
+
+  KmsThrottlingAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub auth-gate-${Stage}-kms-throttling
+      AlarmDescription: KMS throttled verify's signing
+      Namespace: !Sub "AuthGate/${Stage}"
+      MetricName: KmsThrottling
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Topic]
+      OKActions: [!Ref Topic]
+
+  DynamoThrottlingAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub auth-gate-${Stage}-dynamodb-throttling
+      AlarmDescription: DynamoDB throttled the auth-gate table
+      Metrics:
+        - Id: throttled
+          Expression: reads + writes
+          Label: Throttle events
+          ReturnData: true
+        - Id: reads
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/DynamoDB
+              MetricName: ReadThrottleEvents
+              Dimensions:
+                - { Name: TableName, Value: !Sub "auth-gate-${Stage}" }
+            Period: 300
+            Stat: Sum
+        - Id: writes
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/DynamoDB
+              MetricName: WriteThrottleEvents
+              Dimensions:
+                - { Name: TableName, Value: !Sub "auth-gate-${Stage}" }
+            Period: 300
+            Stat: Sum
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Topic]
+      OKActions: [!Ref Topic]
+
+Outputs:
+  TopicArn:
+    Value: !Ref Topic

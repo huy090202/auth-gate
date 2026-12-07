@@ -1,5 +1,15 @@
 # Rollout of the custom domain
 
+> **A record of what ran on stg.** It was run when stg owned the bare names `api.`, `admin.` and
+> `portal.authgatehq.com`, and the commands and hosts below are as they were. Since the prod stage,
+> prod owns the bare names and stg's hosts are `api-stg.`, `admin-stg.` and `portal-stg.`
+> (`app_host` in `scripts/domain/lib.sh`). The move of stg to those names, the DNS records for them
+> (printed by `scripts/domain/dns-records.sh stg`), and the Turnstile hostnames are step 2 of
+> [the prod rollout](rollout-prod.md#2-move-stg-to-its-new-names-admin-then-deployer-stg-and-the-demo-are-down).
+> The certificate needs no change: it covers `*.authgatehq.com`, which includes every name. For a
+> new stage, read the host `<prefix>-<stage>.authgatehq.com` wherever a step says `api.`, `admin.` or
+> `portal.`.
+
 From the `feat-custom-domain` worktree, before the merge, with a person at an admin profile. Each
 block asks for what it needs and no secret goes on a command line. `AWS_PROFILE=default` below is
 the admin profile, as in the other rollouts. Cloudflare steps are clicks, numbered; each one adds

@@ -2,27 +2,32 @@
 # Register the Portal as a client of auth-gate: POST /api/clients with the admin key.
 #   local: rpId localhost, origin http://localhost:5174; writes .env.portal
 #          (AUTHGATE_CLIENT_ID, CLIENT_KEY, PORTAL_KEY=dev-portal) for make portal-dev.
-#   stg:   rpId and origin from the stack's BaseUrl; writes the key to SSM
+#   stg, prod: rpId and origin from the stack's BaseUrl; writes the key to SSM
 #          (SecureString) and prints the client id for deploy.
-# The admin key is read from SSM (stg) or is dev-admin (local), and used only for this
+# The admin key is read from SSM (stg, prod) or is dev-admin (local), and used only for this
 # registration: the Portal never holds it. The client key is
 # shown once by auth-gate, so this refuses to overwrite a key that is already stored.
-#   stg --replace: for a new rpId (the custom domain). AuthGate refuses an rpId change, so this
+#   stg --replace (never prod: it is refused): for a new rpId (the custom domain). AuthGate refuses an rpId change, so this
 #          registers a NEW client and overwrites the stored key, after a typed confirmation read
 #          from stdin. With a domain configured the stack's BaseUrl must already be on it.
 set -euo pipefail
-usage() { echo "usage: $0 stg [--replace] | local" >&2; exit 2; }
+usage() { echo "usage: $0 stg|prod [--replace] | local" >&2; exit 2; }
 target="${1:-}"
 replace=0
 case "$target" in
   local) [[ $# -eq 1 ]] || usage; STAGE=local ;;
-  stg)
+  stg | prod)
     case "${2:-}" in
       "") [[ $# -eq 1 ]] || usage ;;
-      --replace) [[ $# -eq 2 ]] || usage; replace=1 ;;
+      --replace)
+        [[ $# -eq 2 ]] || usage
+        # --replace overwrites the stored client key. Prod's client is never replaced: its names
+        # never change, and a lost key is rotated with POST /api/clients/<id>/keys.
+        [[ "$target" != prod ]] || { echo "error: register-client.sh refuses prod --replace: it would overwrite the live client key. Rotate a lost key with POST /api/clients/<id>/keys (admin key)." >&2; exit 2; }
+        replace=1 ;;
       *) usage ;;
     esac
-    STAGE=stg ;;
+    STAGE="$target" ;;
   *) usage ;;
 esac
 export STAGE
@@ -50,7 +55,7 @@ else
   # Only ParameterNotFound means absent; any other error stops before registering.
   stored=0
   if err="$(aws ssm get-parameter --region "$REGION" --name "$PARAM_PREFIX/authgate-client-key" 2>&1 >/dev/null)"; then
-    [[ "$replace" == 1 ]] || die "$PARAM_PREFIX/authgate-client-key already exists; to register a new client for a new rpId run: $0 stg --replace"
+    [[ "$replace" == 1 ]] || die "$PARAM_PREFIX/authgate-client-key already exists on stage $STAGE; to register a new client for a new rpId on stg run: $0 stg --replace (prod refuses --replace; rotate a lost key with POST /api/clients/<id>/keys)"
     stored=1
   elif [[ "$err" != *ParameterNotFound* ]]; then
     die "cannot read $PARAM_PREFIX/authgate-client-key: $err"

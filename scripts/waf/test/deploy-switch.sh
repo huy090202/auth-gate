@@ -13,6 +13,8 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/home" "$tmp/tree/scripts/console" "$tmp/tree/scripts/domain" \
   "$tmp/tree/scripts/waf" "$tmp/tree/console-web/dist" "$tmp/tree/infra"
 cp "$root/scripts/console/lib.sh" "$root/scripts/console/deploy.sh" "$tmp/tree/scripts/console/"
+mkdir -p "$tmp/tree/scripts/lib"
+cp "$root/scripts/lib/prod-guards.sh" "$tmp/tree/scripts/lib/"
 cp "$root/scripts/domain/lib.sh" "$tmp/tree/scripts/domain/"
 cp "$root/scripts/waf/lib.sh" "$tmp/tree/scripts/waf/"
 : >"$tmp/tree/console-web/dist/index.html"

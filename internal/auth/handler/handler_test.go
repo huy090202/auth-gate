@@ -2,8 +2,10 @@ package handler_test
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1081,4 +1083,51 @@ func TestGetOwnersBatch(t *testing.T) {
 		})
 	}
 	wantError(t, do(h, http.MethodGet, "/api/owners?ids="+a, "", ""), http.StatusUnauthorized, "unauthorized")
+}
+
+// failingSigner stands in for KMS when it throttles a Sign call.
+type failingSigner struct{}
+
+func (failingSigner) KeyID() string { return "kid" }
+func (failingSigner) Sign(context.Context, []byte) ([]byte, error) {
+	return nil, errors.New("operation error KMS: Sign, https response error StatusCode: 400, api error ThrottlingException: Rate exceeded")
+}
+func (failingSigner) PublicKey(context.Context) (*ecdsa.PublicKey, error) {
+	return nil, errors.New("unused")
+}
+
+// Why: the KMS throttling alarm counts the text ThrottlingException in verify's log. When a
+// signer error becomes a 500 "internal error", the log line must keep that text, or the alarm
+// can never fire. The client still gets the opaque body.
+func TestInternalErrorLogsThrottling(t *testing.T) {
+	e := newEnv(t)
+	_, key := e.newClient(t, fast())
+	svc := &service.Service{
+		Clients:    e.clients,
+		Factors:    factor.NewDynamoStore(e.db, e.table),
+		Challenges: challenge.NewDynamoStore(e.db, e.table),
+		Signer:     failingSigner{},
+	}
+	verify := handler.NewVerify(svc, e.clients, &ratelimit.Limiter{DB: e.db, Table: e.table})
+	if w := do(verify, http.MethodPost, "/api/factors/pin", key, `{"subjectId":"u1","pin":"493817"}`); w.Code != http.StatusCreated {
+		t.Fatalf("enroll: %d %s", w.Code, w.Body)
+	}
+	w := do(verify, http.MethodPost, "/api/challenges", key, `{"subjectId":"u1","purpose":"login","factor":"pin"}`)
+	var ch struct {
+		ChallengeID string `json:"challengeId"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &ch); err != nil || ch.ChallengeID == "" {
+		t.Fatalf("challenge: %d %s", w.Code, w.Body)
+	}
+	buf := captureLog(t)
+	w = do(verify, http.MethodPost, "/api/challenges/"+ch.ChallengeID+"/verify", key, `{"pin":"493817"}`)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("verify: %d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(buf.String(), `"msg":"internal error"`) || !strings.Contains(buf.String(), "ThrottlingException") {
+		t.Fatalf("log does not keep the KMS error text: %s", buf)
+	}
+	if strings.Contains(w.Body.String(), "Throttling") {
+		t.Fatalf("the client body leaks the error: %s", w.Body)
+	}
 }

@@ -25,10 +25,10 @@ case "$args" in
       *) echo "stub: ssm outside the app region" >&2; exit 255 ;;
     esac
     case "$args" in
-      *"/stg/domain "*)
+      *"/stg/domain "* | *"/prod/domain "*)
         [ "$SCENARIO" = no-domain ] && notfound ParameterNotFound GetParameter "x"
         echo example.com ;;
-      *"/stg/certificate-arn "*)
+      *"/stg/certificate-arn "* | *"/prod/certificate-arn "*)
         [ "$SCENARIO" = no-cert-param ] && notfound ParameterNotFound GetParameter "x"
         echo arn:cert ;;
       *) echo "stub: unexpected parameter: $args" >&2; exit 255 ;;
@@ -46,14 +46,14 @@ case "$args" in
       *) echo "stub: stacks outside the app region" >&2; exit 255 ;;
     esac
     case "$args" in
-      *"auth-gate-stg "*) echo d-api.cloudfront.net ;;
-      *"auth-gate-console-stg "*)
+      *"auth-gate-stg "* | *"auth-gate-prod "*) echo d-api.cloudfront.net ;;
+      *"auth-gate-console-stg "* | *"auth-gate-console-prod "*)
         [ "$SCENARIO" = no-console ] && notfound ValidationError DescribeStacks "Stack with id auth-gate-console-stg does not exist"
         echo d-admin.cloudfront.net ;;
-      *"auth-gate-portal-stg "*)
+      *"auth-gate-portal-stg "* | *"auth-gate-portal-prod "*)
         [ "$SCENARIO" = boom ] && notfound AccessDenied DescribeStacks "denied"
         echo d-portal.cloudfront.net ;;
-      *"auth-app-stg "*)
+      *"auth-app-stg "* | *"auth-app-prod "*)
         [ "$SCENARIO" = no-output ] && echo ""
         [ "$SCENARIO" = no-output ] || echo d-app.cloudfront.net ;;
       *) echo "stub: unexpected stack: $args" >&2; exit 255 ;;
@@ -88,6 +88,8 @@ line() { awk -v n="$1" '$1 == n' "$tmp/out" | tr -s ' '; }
 # shellcheck disable=SC2329 # called through check
 is() { [ "$(line "$1")" = "$2" ]; }
 # shellcheck disable=SC2329 # called through check
+run_prod() { run all prod; }
+# shellcheck disable=SC2329 # called through check
 count_rows() { [ "$(grep -vc '^#\|^name ' "$tmp/out")" = "$1" ]; }
 
 check "all sources: succeeds" run all
@@ -95,9 +97,10 @@ check "all sources: nine records" count_rows 9
 check "validation: label relative to the zone, content without trailing dot, once" \
   is _x "_x CNAME _y.acm-validations.aws DNS only"
 check "validation printed once" [ "$(grep -c '^_x ' "$tmp/out")" = 1 ]
-check "api" is api "api CNAME d-api.cloudfront.net DNS only"
-check "admin" is admin "admin CNAME d-admin.cloudfront.net DNS only"
-check "portal" is portal "portal CNAME d-portal.cloudfront.net DNS only"
+# Why: stg hosts carry the stage name, so the Cloudflare rows must be the -stg names.
+check "api" is api-stg "api-stg CNAME d-api.cloudfront.net DNS only"
+check "admin" is admin-stg "admin-stg CNAME d-admin.cloudfront.net DNS only"
+check "portal" is portal-stg "portal-stg CNAME d-portal.cloudfront.net DNS only"
 check "apex" is @ "@ CNAME d-app.cloudfront.net DNS only"
 check "dkim 1" is tk1._domainkey "tk1._domainkey CNAME tk1.dkim.amazonses.com DNS only"
 check "dkim 2" is tk2._domainkey "tk2._domainkey CNAME tk2.dkim.amazonses.com DNS only"
@@ -108,8 +111,8 @@ check "read only: no write calls" bash -c "! grep -qE 'put-|create-|update-|dele
 check "admin profile passed explicitly" bash -c "! grep -v -- '--profile default' '$CALLS'"
 
 check "console absent: succeeds" run no-console
-check "console absent: pending line" is admin "admin CNAME pending (stack auth-gate-console-stg not deployed) DNS only"
-check "console absent: others intact" is api "api CNAME d-api.cloudfront.net DNS only"
+check "console absent: pending line" is admin-stg "admin-stg CNAME pending (stack auth-gate-console-stg not deployed) DNS only"
+check "console absent: others intact" is api-stg "api-stg CNAME d-api.cloudfront.net DNS only"
 
 check "no output: succeeds" run no-output
 check "no output: pending line" is @ "@ CNAME pending (stack auth-app-stg has no DistributionDomain output) DNS only"
@@ -124,6 +127,12 @@ check "no SES identity: pending line" is '*._domainkey' "*._domainkey CNAME pend
 check "no certificate parameter: succeeds" run no-cert-param
 check "no certificate parameter: pending" is _acm-validation "_acm-validation CNAME pending (run 00-cert.sh) DNS only"
 check "no certificate parameter: ACM not called" bash -c "! grep -q acm '$CALLS'"
+
+# Why: prod owns the bare names; the stub answers the prod stacks and parameters.
+check "prod: succeeds" run_prod
+check "prod: bare api" is api "api CNAME d-api.cloudfront.net DNS only"
+check "prod: bare admin" is admin "admin CNAME d-admin.cloudfront.net DNS only"
+check "prod: bare portal" is portal "portal CNAME d-portal.cloudfront.net DNS only"
 
 # shellcheck disable=SC2329 # called through check
 no_domain() { ! run no-domain; }

@@ -196,6 +196,29 @@ recovery code). The token is an ES256 JWT.
 Tokens last `tokenTtlSec` (client default 300, max 900). KMS signs them, not a key in
 SSM ([memo](../memo/kms-signs-not-ssm.md)).
 
+## One client for many apps
+
+A system that has several apps, or hubs, on subdomains of one parent domain, such as Infinity, uses
+one AuthGate client for all of them, so that one passkey works in every hub. This is guidance for the
+integrator, not a feature: AuthGate needs no change for it.
+
+- **One client.** Register one client, in the Portal's organisation of the system. Its `rpId` is
+  the parent domain, and its `origins` list each hub's subdomain. A passkey is bound to the `rpId`,
+  so one enrolment serves every hub. The `rpId` cannot change later: existing passkeys are bound to
+  it.
+- **The sign-in flow.**
+  1. The user enters an email.
+  2. Your backend maps that email to a `subjectId`.
+  3. Your backend opens a challenge (`POST /api/challenges`).
+  4. The browser shows the device prompt, or a QR code if the passkey is on another device.
+  5. Your backend verifies the token against the JWKS
+     ([how](#how-a-consumer-verifies-a-token)).
+- **What stays your job.** AuthGate is a second factor: it does not sign users in.
+  - The session shared across your hubs.
+  - A fallback when the user has no passkey: a PIN or a recovery code.
+  - An identical answer for an unknown and a known email, so that nobody can test which emails have
+    accounts.
+
 ## Rotating the signing key
 
 Order matters, because consumers cache the JWKS for 300 s:

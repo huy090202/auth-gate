@@ -1,0 +1,124 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "BackUpTheTables",
+      "Effect": "Allow",
+      "Action": "dynamodb:CreateBackup",
+      "Resource": [
+        "arn:aws:dynamodb:ap-southeast-1:826113468815:table/auth-gate-${STAGE}",
+        "arn:aws:dynamodb:ap-southeast-1:826113468815:table/auth-gate-console-${STAGE}",
+        "arn:aws:dynamodb:ap-southeast-1:826113468815:table/auth-gate-portal-${STAGE}"
+      ]
+    },
+    {
+      "Sid": "ManageTheBackups",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:DeleteBackup",
+        "dynamodb:DescribeBackup"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:ap-southeast-1:826113468815:table/auth-gate-${STAGE}/backup/*",
+        "arn:aws:dynamodb:ap-southeast-1:826113468815:table/auth-gate-console-${STAGE}/backup/*",
+        "arn:aws:dynamodb:ap-southeast-1:826113468815:table/auth-gate-portal-${STAGE}/backup/*"
+      ]
+    },
+    {
+      "Sid": "ListBackupsHasNoResourceScope",
+      "Effect": "Allow",
+      "Action": "dynamodb:ListBackups",
+      "Resource": "*"
+    },
+    {
+      "Sid": "ManageTheOpsStack",
+      "Effect": "Allow",
+      "Action": "cloudformation:*",
+      "Resource": "arn:aws:cloudformation:ap-southeast-1:826113468815:stack/auth-gate-ops-${STAGE}/*"
+    },
+    {
+      "Sid": "ManageTheAlarmTopic",
+      "Effect": "Allow",
+      "Action": [
+        "sns:*Topic*",
+        "sns:Subscribe",
+        "sns:ListSubscriptionsByTopic",
+        "sns:TagResource",
+        "sns:UntagResource",
+        "sns:ListTagsForResource",
+        "sns:GetDataProtectionPolicy",
+        "sns:PutDataProtectionPolicy"
+      ],
+      "Resource": "arn:aws:sns:ap-southeast-1:826113468815:auth-gate-alarms-${STAGE}"
+    },
+    {
+      "Sid": "ManageTheAlarmSubscriptions",
+      "Effect": "Allow",
+      "Action": [
+        "sns:Unsubscribe",
+        "sns:GetSubscriptionAttributes",
+        "sns:SetSubscriptionAttributes"
+      ],
+      "Resource": [
+        "arn:aws:sns:ap-southeast-1:826113468815:auth-gate-alarms-${STAGE}",
+        "arn:aws:sns:ap-southeast-1:826113468815:auth-gate-alarms-${STAGE}:*"
+      ]
+    },
+    {
+      "Sid": "ManageTheAlarms",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:PutMetricAlarm",
+        "cloudwatch:DeleteAlarms",
+        "cloudwatch:TagResource",
+        "cloudwatch:UntagResource",
+        "cloudwatch:ListTagsForResource"
+      ],
+      "Resource": "arn:aws:cloudwatch:ap-southeast-1:826113468815:alarm:auth-gate-${STAGE}-*"
+    },
+    {
+      "Sid": "DescribeAlarmsHasNoUsableResourceScope",
+      "Effect": "Allow",
+      "Action": "cloudwatch:DescribeAlarms",
+      "Resource": "*"
+    },
+    {
+      "Sid": "ManageTheMetricFilters",
+      "Effect": "Allow",
+      "Action": [
+        "logs:PutMetricFilter",
+        "logs:DeleteMetricFilter",
+        "logs:DescribeMetricFilters"
+      ],
+      "Resource": [
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-${STAGE}-*",
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-${STAGE}-*:*",
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-console-${STAGE}",
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-console-${STAGE}:*",
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-portal-${STAGE}",
+        "arn:aws:logs:ap-southeast-1:826113468815:log-group:/aws/lambda/auth-gate-portal-${STAGE}:*"
+      ]
+    },
+    {
+      "Sid": "OpsArtifactsUnderOurPrefix",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject",
+        "s3:AbortMultipartUpload"
+      ],
+      "Resource": "arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-m5yrn5zzyiu6/auth-gate-ops-${STAGE}/*"
+    },
+    {
+      "Sid": "ListOurOpsArtifacts",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::aws-sam-cli-managed-default-samclisourcebucket-m5yrn5zzyiu6",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": "auth-gate-ops-${STAGE}/*"
+        }
+      }
+    }
+  ]
+}

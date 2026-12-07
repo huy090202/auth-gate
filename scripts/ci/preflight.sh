@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Refuse to deploy from CI unless all three stacks already exist and can be updated. CI never
-# creates a stack: a first deploy or a recovery runs by hand under the admin profile.
-# Reads STAGE (default stg) and AWS_REGION. Exit 0 only when all three stacks are deployable.
+# Refuse to deploy from CI unless all three stacks (four on prod, with the ops stack) already exist
+# and can be updated. CI never creates a stack: a first deploy or a recovery runs by hand under
+# the admin profile.
+# Reads STAGE (default stg) and AWS_REGION. Exit 0 only when every required stack is deployable.
 set -euo pipefail
 # shellcheck source=../setup-and-deploy/lib.sh
 # shellcheck source-path=SCRIPTDIR
@@ -10,7 +11,11 @@ set -euo pipefail
 err="$(mktemp)"
 trap 'rm -f "$err"' EXIT
 
-for stack in "auth-gate-$STAGE" "auth-gate-console-$STAGE" "auth-gate-portal-$STAGE"; do
+stacks=("auth-gate-$STAGE" "auth-gate-console-$STAGE" "auth-gate-portal-$STAGE")
+# Only prod has alarms. The admin deploys the ops stack by hand before the first workflow run.
+[ "$STAGE" != prod ] || stacks+=("auth-gate-ops-$STAGE")
+
+for stack in "${stacks[@]}"; do
   status="$(aws cloudformation describe-stacks --region "$REGION" --stack-name "$stack" \
     --query 'Stacks[0].StackStatus' --output text 2>"$err")" || {
     grep -q 'does not exist' "$err" || { cat "$err" >&2; die "cannot read $stack"; }
@@ -21,6 +26,29 @@ for stack in "auth-gate-$STAGE" "auth-gate-console-$STAGE" "auth-gate-portal-$ST
     *) die "$stack is $status: a first deploy or a recovery runs by hand under the admin profile (docs/reference/deploy.md, First deploy of a stage)" ;;
   esac
   echo "ok $stack $status"
+done
+
+# The deployer policies allow kms and cloudfront actions only on resources tagged stage=$STAGE.
+# A rolled-back first deploy removes a tag that rollout step 1a added by hand, and the next deploy
+# then fails on AccessDenied. Say so here, in one line, before sam starts. A read that fails
+# (AccessDenied included) counts as a missing tag. The stacks exist at this point, so a fresh
+# stage never reaches this check: it stops above, as before.
+tag_hint="run rollout step 1a (tag stage=$STAGE)"
+key_id="$(aws kms describe-key --region "$REGION" --key-id "alias/auth-gate-$STAGE" \
+  --query KeyMetadata.KeyId --output text 2>/dev/null)" || die "cannot read the signing key alias/auth-gate-$STAGE: $tag_hint"
+tag="$(aws kms list-resource-tags --region "$REGION" --key-id "$key_id" \
+  --query "Tags[?TagKey=='stage'].TagValue | [0]" --output text 2>/dev/null)" || tag=""
+[ "$tag" = "$STAGE" ] || die "the signing key alias/auth-gate-$STAGE lacks the tag stage=$STAGE: $tag_hint"
+echo "ok key tag stage=$STAGE"
+acct="$(aws sts get-caller-identity --query Account --output text)" || die "cannot read the account id"
+for stack in "${stacks[@]:0:3}"; do
+  dist_id="$(aws cloudformation describe-stack-resource --region "$REGION" --stack-name "$stack" \
+    --logical-resource-id Distribution --query StackResourceDetail.PhysicalResourceId --output text 2>/dev/null)" ||
+    die "cannot read the distribution of $stack"
+  tag="$(aws cloudfront list-tags-for-resource --resource "arn:aws:cloudfront::$acct:distribution/$dist_id" \
+    --query "Tags.Items[?Key=='stage'].Value | [0]" --output text 2>/dev/null)" || tag=""
+  [ "$tag" = "$STAGE" ] || die "the distribution of $stack lacks the tag stage=$STAGE: $tag_hint"
+  echo "ok distribution tag $stack"
 done
 
 # The backticks are JMESPath literals, not shell. An app's second deploy pass has run only

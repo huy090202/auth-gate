@@ -103,8 +103,8 @@ What the numbers say:
   0.39 s.
 - **1024 MB stays.** 1769 MB saves about 130 ms more at p50, but each millisecond costs 73% more.
 - **Every 429 came from Lambda, not from the app's limiter.** In both runs the reason was
-  `ConcurrentInvocationLimitExceeded`: this account allows 40 concurrent executions (see
-  [Before prod](#before-prod)). At 1024 MB that quota is the ceiling above about 30/s.
+  `ConcurrentInvocationLimitExceeded`: this account allowed 40 concurrent executions when this was measured (the
+  quota is 1000 now: see [Before prod](#before-prod)). At 1024 MB that quota was the ceiling above about 30/s.
 - **The few 429s at 20/s in the after run came from bursts.** Concurrency reached 40 even though the
   mean need is about 8. The baseline at the same point had none. The stalled DNS lookups on the
   client most likely released requests together.
@@ -187,22 +187,26 @@ filter ispresent(route) | stats pct(ms,50), pct(ms,95), pct(ms,99), count(*) by 
 
 ## Before prod
 
-Do these before real users send traffic:
+Prod exists now ([the prod runbook](../runbooks/rollout-prod.md)). What was on this list, and what
+is left:
 
-- **Lambda concurrent executions.** This account's quota is 40. Ask for 1000 with Service
-  Quotas; every role and both apps share it.
-- **KMS request quota for ECC signing.** Every token is one `Sign` call. Check the account's
-  quota for the asymmetric ECC request rate in the region and raise it above the peak you expect.
-- **CloudWatch alarms.** One on `Throttles` for each function (verify, admin, jwks, Portal,
-  Console), and one on KMS `ThrottlingException`.
-- **App client limits.** The register scripts set the Portal and Console clients' rate limit
-  to burst 1000, 500 a second with a `PATCH` right after create. For a stage registered before
-  this change, run `ADMIN_PROFILE=default STAGE=stg scripts/perf/raise-app-limits.sh`. It is safe
-  to run again.
-- **Deployer boundary.** The Console now reads owners in a batch (`GET /api/owners?ids=`, see
-  [API](api.md#admin-api)) and AuthGate reads with `BatchGetItem`. Run
-  `scripts/setup-and-deploy/00-deployer.sh` under the admin profile after boundary changes, before
-  the merge, so CI may deploy it.
+- **Done: Lambda concurrent executions.** The account's quota is 1000, and every role and both
+  stages share it. Prod reserves 100 for verify and 10 each for admin, jwks, the Portal and the
+  Console, so a stg load test cannot starve it; stg keeps the rest.
+- **Done: CloudWatch alarms.** The stack `auth-gate-ops-prod` has a throttles alarm on each function
+  (verify, admin, jwks, Portal, Console) and one on KMS `ThrottlingException`, plus errors, 5xx and
+  DynamoDB throttling, notifying `support@authgatehq.com` ([Prod](deploy.md#prod)).
+- **Done: App client limits.** The register scripts set the Portal and Console clients' rate limit
+  to burst 1000, 500 a second with a `PATCH` right after create, on prod from the start. A stg stage
+  registered before this change got it once from `scripts/perf/raise-app-limits.sh`, which refuses
+  prod.
+- **Standing rule: the deployer boundary.** The Console reads owners in a batch (`GET /api/owners?ids=`, see
+  [API](api.md#admin-api)) and AuthGate reads with `BatchGetItem`. After boundary changes run
+  `scripts/setup-and-deploy/00-deployer.sh` under the admin profile, before the merge, so CI may
+  deploy it.
+- **Still open: KMS request quota for ECC signing.** Every token is one `Sign` call. Check the
+  account's quota for the asymmetric ECC request rate in the region and raise it above the peak you
+  expect. The KMS throttling alarm tells you if it is hit.
 
 Related changes that show up in operation:
 

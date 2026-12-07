@@ -85,7 +85,7 @@ assert "none: every call uses --profile default" profiles_are default
 
 run foreign
 assert "foreign: exits 0" test "$code" -eq 0
-assert "foreign: three rules" test "$(jq '.Rules | length' "$tmp/put.json")" -eq 3
+assert "foreign: foreign plus ours" test "$(jq ".Rules | length" "$tmp/put.json")" -eq "$(( $(jq length "$rules") + 1 ))"
 assert "foreign: foreign rule first and unchanged" same "$(jq -c '.Rules[0]' "$tmp/put.json")" "$foreign"
 assert "foreign: ours follow" same "$(jq -c '.Rules[1:]' "$tmp/put.json")" "$ours"
 assert "foreign: size flag kept" grep -qx varies_by_storage_class "$tmp/size"
@@ -94,9 +94,14 @@ run ours-old
 assert "ours-old: exits 0" test "$code" -eq 0
 assert "ours-old: old rule gone" test "$(jq '[.Rules[] | select(.ID == "auth-gate-artifacts-old")] | length' "$tmp/put.json")" -eq 0
 assert "ours-old: foreign kept" test "$(jq '[.Rules[] | select(.ID == "other-logs")] | length' "$tmp/put.json")" -eq 1
-assert "ours-old: each of ours once" test "$(jq '[.Rules[] | select(.ID | startswith("auth-gate-artifacts-"))] | length' "$tmp/put.json")" -eq 2
-assert "ours-old: expire rule present" test "$(jq '[.Rules[] | select(.ID == "auth-gate-artifacts-expire")] | length' "$tmp/put.json")" -eq 1
-assert "ours-old: markers rule present" test "$(jq '[.Rules[] | select(.ID == "auth-gate-artifacts-markers")] | length' "$tmp/put.json")" -eq 1
+assert "ours-old: each of ours once" test "$(jq '[.Rules[] | select(.ID | startswith("auth-gate-artifacts-"))] | length' "$tmp/put.json")" -eq "$(jq length "$rules")"
+assert "ours-old: expire rule for stg present" test "$(jq '[.Rules[] | select(.ID == "auth-gate-artifacts-expire-stg")] | length' "$tmp/put.json")" -eq 1
+assert "ours-old: markers rule for stg present" test "$(jq '[.Rules[] | select(.ID == "auth-gate-artifacts-markers-stg")] | length' "$tmp/put.json")" -eq 1
+
+# Why: an expiry rule that reaches a prod prefix makes a late prod rollback fail with
+# UPDATE_ROLLBACK_FAILED, and S3 allows one prefix per filter.
+assert "rules: every filter is one stg prefix with a trailing slash" test "$(jq '[.[] | select(.Filter.Prefix | test("^auth-gate-(console-|portal-)?stg/$") | not)] | length' "$rules")" -eq 0
+assert "rules: no rule can match a prod prefix" test "$(jq '[.[] | select(.Filter.Prefix | test("prod"))] | length' "$rules")" -eq 0
 
 run get-denied
 assert "get-denied: exits non-zero" test "$code" -ne 0

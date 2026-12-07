@@ -3,6 +3,10 @@
 # round trip (cmd/smoke). Reads BaseUrl and RawVerifyUrl from the stack outputs
 # plus admin-key and portal-key from SSM. Never prints a key.
 #
+# STAGE=prod runs neither: both create and delete clients. It reads smoke-key and smoke-pin
+# from SSM (written once by 05-smoke-prod-setup.sh) and runs cmd/smoke-prod, one PIN round trip
+# on the fixed smoke-prod client. The two values go to it through the environment, not argv.
+#
 # The collection needs Bruno's developer sandbox: 05-tokens/02 verifies the JWT
 # with node's crypto, which the default (safe) sandbox does not provide. The
 # Bruno CLI also only runs from the collection root, hence the cd.
@@ -15,6 +19,24 @@ set -euo pipefail
 # shellcheck source=lib.sh
 # shellcheck source-path=SCRIPTDIR
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+if [ "$STAGE" = prod ]; then
+  # shellcheck source=../domain/lib.sh
+  # shellcheck source-path=SCRIPTDIR
+  . "$(dirname "${BASH_SOURCE[0]}")/../domain/lib.sh"
+  domain_config
+  [ -n "$DOMAIN" ] || die "no domain configured for prod ($PARAM_PREFIX/domain)"
+  smoke_key="$(aws ssm get-parameter --region "$REGION" --name "$PARAM_PREFIX/smoke-key" \
+    --with-decryption --query Parameter.Value --output text)"
+  [ -n "$smoke_key" ] || die "$PARAM_PREFIX/smoke-key is empty; run 05-smoke-prod-setup.sh"
+  smoke_pin="$(aws ssm get-parameter --region "$REGION" --name "$PARAM_PREFIX/smoke-pin" \
+    --with-decryption --query Parameter.Value --output text)"
+  [ -n "$smoke_pin" ] || die "$PARAM_PREFIX/smoke-pin is empty; run 05-smoke-prod-setup.sh"
+  base_url="https://$(app_host api)"
+  echo "cmd/smoke-prod: $base_url"
+  (cd "$ROOT" && SMOKE_KEY="$smoke_key" SMOKE_PIN="$smoke_pin" go run ./cmd/smoke-prod -base-url "$base_url")
+  exit 0
+fi
 
 output() {
   aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" \
