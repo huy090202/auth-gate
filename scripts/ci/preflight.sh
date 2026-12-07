@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Refuse to deploy from CI unless all three stacks already exist and can be updated. CI never
+# Refuse to deploy from CI unless all three stacks (four on prod, with the ops stack) already exist
+# and can be updated. CI never
 # creates a stack: a first deploy or a recovery runs by hand under the admin profile.
-# Reads STAGE (default stg) and AWS_REGION. Exit 0 only when all three stacks are deployable.
+# Reads STAGE (default stg) and AWS_REGION. Exit 0 only when every required stack is deployable.
 set -euo pipefail
 # shellcheck source=../setup-and-deploy/lib.sh
 # shellcheck source-path=SCRIPTDIR
@@ -10,7 +11,11 @@ set -euo pipefail
 err="$(mktemp)"
 trap 'rm -f "$err"' EXIT
 
-for stack in "auth-gate-$STAGE" "auth-gate-console-$STAGE" "auth-gate-portal-$STAGE"; do
+stacks=("auth-gate-$STAGE" "auth-gate-console-$STAGE" "auth-gate-portal-$STAGE")
+# Only prod has alarms. The admin deploys the ops stack by hand before the first workflow run.
+[ "$STAGE" != prod ] || stacks+=("auth-gate-ops-$STAGE")
+
+for stack in "${stacks[@]}"; do
   status="$(aws cloudformation describe-stacks --region "$REGION" --stack-name "$stack" \
     --query 'Stacks[0].StackStatus' --output text 2>"$err")" || {
     grep -q 'does not exist' "$err" || { cat "$err" >&2; die "cannot read $stack"; }
