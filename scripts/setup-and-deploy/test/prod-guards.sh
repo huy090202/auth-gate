@@ -63,6 +63,19 @@ for s in "${purges[@]}"; do
   { refused && [[ "$out" == *"confirmation did not match"* ]]; } && ok=1
   check "purge_prod_wrong_words $s" "$ok"
 
+  # Why: an empty answer or a closed stdin (a pipe, CI) must never count as consent on prod.
+  run prod "" "$s" --prod
+  ok=0
+  { refused && [[ "$out" == *"confirmation did not match"* ]]; } && ok=1
+  check "purge_prod_empty $s" "$ok"
+
+  : >"$CALLS"
+  rc=0
+  out="$(STAGE=prod bash "$root/scripts/$s" --prod </dev/null 2>&1)" || rc=$?
+  ok=0
+  { refused && [[ "$out" == *"confirmation did not match"* ]]; } && ok=1
+  check "purge_prod_eof $s" "$ok"
+
   run prod "purge prod" "$s" --prod
   ok=0
   { [ "$rc" -eq 0 ] && grep -q '^aws ' "$CALLS"; } && ok=1
