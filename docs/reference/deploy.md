@@ -394,7 +394,8 @@ next prod deploy restores both. It is accepted, and the local key is the one to 
 started by hand from the Actions tab or with
 `gh workflow run deploy-prod.yml --ref main -f sha=<sha>`. It runs in the Environment `prod`, whose
 deployment branches are limited to `main`. That limit is the real control against dispatching a
-modified workflow from another branch, because the prod role trusts any job in that Environment.
+modified workflow from another branch, because the prod role trusts any job that runs in that
+Environment, whatever the event.
 The Environment holds the variables `PORTAL_EMAIL_FROM` and `PORTAL_TURNSTILE_SITE_KEY`; if one is
 missing, GitHub falls back to the repository variable of the same name, which holds stg's value.
 Concurrency group `deploy-prod`, never cancelled.
@@ -411,7 +412,8 @@ Concurrency group `deploy-prod`, never cancelled.
 Prod deploys reserve concurrency: verify 100, admin 10, jwks 10, the Portal 10 and the Console 10
 (stg reserves none; `CONSOLE_RESERVED_CONCURRENCY` still overrides the Console's).
 
-**Smoke on prod** creates nothing in the live tables. `05-smoke-prod-setup.sh` (admin, once)
+**Smoke on prod** creates and deletes no client or user in the live tables; it writes only challenge
+items (with a ttl) and the counters of its own fixed subject. `05-smoke-prod-setup.sh` (admin, once)
 registers the client `smoke-prod` with the subject `smoke-prod-subject` and a PIN, and stores its key
 and PIN in SSM (`/credo/auth-gate/prod/smoke-key` and `smoke-pin`). `04-smoke.sh` with `STAGE=prod`
 then runs one PIN round trip and checks the token against the JWKS. The Portal's and the Console's

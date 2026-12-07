@@ -15,8 +15,8 @@ Conventions:
 - Region is `ap-southeast-1`. Every command sets the stage and the profile itself, so a command
   stands alone. Placeholders are in angle brackets, such as `<client-id>`. A key, a PIN or a client
   id is never pasted into a command or a document.
-- Step 1 runs from the `feat-prod` worktree, because the branch is not merged yet. Steps 2 to 7
-  run from the `main` worktree after the merge.
+- Step 1, and 2a and 2b of step 2, run before the merge, from the `feat-prod` worktree. The rest of
+  step 2 and steps 3 to 7 run from the `main` worktree after the merge.
 - A block in a subshell `( ... )` leaves nothing in your shell afterwards. If a line fails, fix it
   and resume from that line: do not rerun a block that registered a client.
 - A DNS name must not be queried before its record exists: a resolver that answered "no such name"
@@ -122,7 +122,15 @@ environment, name `prod`.
    same name, which holds stg's values, and the workflow would deploy prod's Portal with stg's
    Turnstile key without any error.
 
-The same with the `gh` CLI, from any directory:
+The web UI path, if the `gh` CLI is not installed: Settings, Environments, New environment `prod`;
+Deployment branches and tags, Selected branches and tags, add `main`; then Environment variables, Add
+variable, once for each of the two. Deployment-branch rules on an Environment of a **private**
+repository need a paid GitHub plan. If the option is missing, the branch limit is unavailable: the
+gate (`prod-gate.sh`) and the role's trust in the Environment `prod` are then the only controls, and
+a modified workflow dispatched from another branch is not stopped by GitHub. Know that before you go
+on.
+
+The same with the `gh` CLI, from any directory (every command names the repository):
 
 ```bash
 gh api -X PUT repos/huy090202/auth-gate/environments/prod \
@@ -130,9 +138,9 @@ gh api -X PUT repos/huy090202/auth-gate/environments/prod \
   -F 'deployment_branch_policy[custom_branch_policies]=true'
 gh api -X POST repos/huy090202/auth-gate/environments/prod/deployment-branch-policies \
   -f name=main -f type=branch
-gh variable set PORTAL_EMAIL_FROM --env prod --body no-reply@authgatehq.com
-gh variable set PORTAL_TURNSTILE_SITE_KEY --env prod --body '<turnstile-site-key>'
-gh variable list --env prod
+gh variable set PORTAL_EMAIL_FROM --repo huy090202/auth-gate --env prod --body no-reply@authgatehq.com
+gh variable set PORTAL_TURNSTILE_SITE_KEY --repo huy090202/auth-gate --env prod --body '<turnstile-site-key>'
+gh variable list --repo huy090202/auth-gate --env prod
 gh api repos/huy090202/auth-gate/environments/prod/deployment-branch-policies --jq '.branch_policies[].name'
 ```
 
@@ -233,7 +241,10 @@ scripts/setup-and-deploy/04-smoke.sh
 Expect `smoke ok`. `AUTHGATE_CLIENT_ID` stays unset: the stack keeps its client id.
 
 **2f. Stg is back.** Run the whole stg deploy once more from `main`, to prove CI is green on the
-new names: `gh workflow run ci.yml --ref main`, then open the run in the Actions tab. This is check 2.
+new names. Open the `ci` push run of 2c in the Actions tab. If its `deploy` job failed, fix the cause
+and **re-run that run** (Re-run all jobs): the prod gate trusts only the `ci.yml` push run of the
+commit, so a `workflow_dispatch` run of `ci.yml` does not count for step 6. Wait until it is green.
+This is check 2.
 
 ## 3. First prod deploy (admin)
 
@@ -257,8 +268,13 @@ set -euo pipefail
 export AWS_REGION=ap-southeast-1 STAGE=prod
 AWS_PROFILE=default scripts/setup-and-deploy/01-ssm.sh
 ADMIN_PROFILE=default scripts/setup-and-deploy/00-cert.sh authgatehq.com
-AWS_PROFILE=default aws ssm put-parameter --name /credo/auth-gate/prod/alarm-email \
-  --type String --value support@authgatehq.com
+# put-parameter has no --overwrite, so a rerun must skip the parameter instead of aborting.
+if AWS_PROFILE=default aws ssm get-parameter --name /credo/auth-gate/prod/alarm-email >/dev/null 2>&1; then
+  echo "kept /credo/auth-gate/prod/alarm-email (already exists)"
+else
+  AWS_PROFILE=default aws ssm put-parameter --name /credo/auth-gate/prod/alarm-email \
+    --type String --value support@authgatehq.com
+fi
 AWS_PROFILE=default scripts/portal/operator-key.sh
 )
 ```
@@ -266,8 +282,8 @@ AWS_PROFILE=default scripts/portal/operator-key.sh
 Expect `wrote /credo/auth-gate/prod/admin-key (SecureString)` and the other two,
 `Reusing certificate arn:aws:acm:us-east-1:...`, `Wrote /credo/auth-gate/prod/domain and
 /credo/auth-gate/prod/certificate-arn`, and `created` from `operator-key.sh`. The validation CNAME
-`00-cert.sh` prints is the one already in Cloudflare. `put-parameter` without `--overwrite` fails
-if the alarm address already exists, which is fine.
+`00-cert.sh` prints is the one already in Cloudflare. The block is safe to rerun: each script keeps
+what exists, and the alarm address is written only when absent (it prints `kept ...` otherwise).
 
 **3b. AuthGate on `api.`.**
 
@@ -288,11 +304,16 @@ existing `api` CNAME (it points at stg's distribution) to the target of the `api
 until prod answers:
 
 ```bash
+up=0
 for i in $(seq 30); do
   code="$(curl -sS -o /dev/null -w '%{http_code}' https://api.authgatehq.com/.well-known/jwks.json || true)"
-  [ "$code" = 200 ] && echo "jwks 200" && break; sleep 10
+  if [ "$code" = 200 ]; then echo "jwks 200"; up=1; break; fi
+  sleep 10
 done
+[ "$up" = 1 ] || echo "FAIL: https://api.authgatehq.com did not answer 200 in 5 minutes; check the DNS record and the CloudFront deploy before going on"
 ```
+
+If it prints `FAIL`, stop: step 3c would call a host that does not answer.
 
 **3c. The smoke client, then the first prod smoke.** `05-smoke-prod-setup.sh` runs once. It registers
 the client `smoke-prod`, enrols a random PIN for `smoke-prod-subject`, and stores both secrets in
@@ -433,7 +454,11 @@ set -euo pipefail
 export AWS_PROFILE=default AWS_REGION=ap-southeast-1 STAGE=prod
 latest="$(aws dynamodb describe-continuous-backups --table-name auth-gate-prod \
   --query ContinuousBackupsDescription.PointInTimeRecoveryDescription.LatestRestorableDateTime --output text)"
-to_time="$(date -u -d "$latest" +%Y-%m-%dT%H:%M:%SZ)"
+# AWS CLI v2 prints an ISO 8601 time; a numeric value (CLI v1) is an epoch.
+case "$latest" in
+  *[!0-9.]* | "") to_time="$(date -u -d "$latest" +%Y-%m-%dT%H:%M:%SZ)" ;;
+  *) to_time="$(date -u -d "@${latest%.*}" +%Y-%m-%dT%H:%M:%SZ)" ;;
+esac
 echo "restoring as of $to_time"
 ADMIN_PROFILE=default scripts/backup/restore.sh --table auth-gate-prod --to-time "$to_time"
 live="$(aws dynamodb scan --table-name auth-gate-prod --select COUNT --query Count --output text)"
@@ -441,20 +466,32 @@ echo "live items $live"
 )
 ```
 
+The script polls the new table every 20 seconds for up to an hour. If it gives up it prints the
+table name and the command to resume (`aws dynamodb wait table-exists --table-name <table>`; the
+restore itself goes on). Count the items afterwards with
+`aws dynamodb scan --table-name <table> --select COUNT --query Count --output text`.
+
 Expect `restoring into auth-gate-prod-restore-<stamp>`, `table auth-gate-prod-restore-<stamp>`,
 `items <n>`, and `live items <n>` with the same number. Keep that output as the evidence. If the
 numbers differ by a few items, they can only be expired challenge items that DynamoDB's TTL removed
 from the live table after the restore point; any other difference is a failed rehearsal. Then delete
 the copy (the stamp is the one printed). The restored table has no deletion protection; if
-`delete-table` refuses, run the `update-table` line first.
+`delete-table` refuses, the block turns it off, waits for the table to be ACTIVE and deletes again.
 
 ```bash
 (
 set -euo pipefail
 export AWS_PROFILE=default AWS_REGION=ap-southeast-1
 restored=auth-gate-prod-restore-<stamp>
-aws dynamodb update-table --table-name "$restored" --no-deletion-protection-enabled   # only if delete-table refuses
-aws dynamodb delete-table --table-name "$restored" --query TableDescription.TableStatus --output text
+aws dynamodb delete-table --table-name "$restored" --query TableDescription.TableStatus --output text || {
+  aws dynamodb update-table --table-name "$restored" --no-deletion-protection-enabled >/dev/null
+  aws dynamodb wait table-exists --table-name "$restored"
+  for _ in $(seq 30); do
+    [ "$(aws dynamodb describe-table --table-name "$restored" --query Table.DeletionProtectionEnabled --output text)" = False ] && break
+    sleep 5
+  done
+  aws dynamodb delete-table --table-name "$restored" --query TableDescription.TableStatus --output text
+}
 )
 ```
 
@@ -476,16 +513,19 @@ ADMIN_PROFILE=default STAGE=prod scripts/backup/copy-back.sh \
 This proves the workflow end to end: gate, backup, the prod role, preflight (all four stacks, so the
 ops stack from 3g must exist), the three deploys, the smokes and the ops stack.
 
-First prove the gate refuses. Pick a commit that is not on `main` (a commit of a branch that was
-never merged), then dispatch with it. From the Actions tab: `deploy-prod`, Run workflow, branch
+First prove the gate refuses. Pick a commit that is not on `main` and that is pushed to GitHub (a
+commit of a branch that was never merged), then dispatch with it. From the Actions tab: `deploy-prod`, Run workflow, branch
 `main`, `sha` = that commit. Or:
 
 ```bash
 gh workflow run deploy-prod.yml --repo huy090202/auth-gate --ref main -f sha=<sha-not-on-main>
 ```
 
-Expect the `gate` job to fail with `<sha> is not on origin/main`, and no `deploy` job. A commit on
-`main` whose stg run was red or still running is refused the same way. Then run it on a good commit,
+Expect the `gate` job to fail with `<sha> is not on origin/main`, and no `deploy` job. A commit that
+exists only on your machine fails earlier, with `cannot resolve a commit from: <sha>`. A commit on
+`main` whose stg run was red or still running is refused too, with `the ci.yml run for <sha> did not
+conclude success` (or `no ci.yml push run for <sha>`): the gate reads only the `ci.yml` **push** run
+on `main`, so if the push run of 2c failed, re-run that run; a `workflow_dispatch` run does not count. Then run it on a good commit,
 a `main` commit whose `ci` run, including its `deploy` job, is green (empty `sha` means the head of
 `main`):
 
@@ -576,7 +616,8 @@ check "$prod_ci" dynamodb:CreateBackup "arn:aws:dynamodb:$region:$acct:table/aut
 check "$stg_ci" dynamodb:CreateBackup "arn:aws:dynamodb:$region:$acct:table/auth-gate-prod" implicitDeny
 # The tags the verdicts assume.
 for s in stg prod; do
-  aws kms list-resource-tags --key-id "alias/auth-gate-$s" --query Tags --output json | jq -c "{key_$s: .}"
+  key_id="$(aws kms describe-key --key-id "alias/auth-gate-$s" --query KeyMetadata.KeyId --output text)"
+  aws kms list-resource-tags --key-id "$key_id" --query Tags --output json | jq -c "{key_$s: .}"
 done
 exit "$fails"
 )
@@ -585,8 +626,16 @@ exit "$fails"
 Expect 33 `PASS` lines and no `FAIL`, then the tags of the two keys: `app = auth-gate` and
 `stage = stg` or `prod`. The proofs for the boundaries are the policies' own statements: stg's
 `ChangeRolesOnlyUnderTheBoundary` names `auth-gate-boundary` and prod's names
-`auth-gate-boundary-prod` (`aws iam get-policy-version` on `auth-gate-deployer-policy` and on
-`auth-gate-deployer-policy-prod`, then read `iam:PermissionsBoundary`).
+`auth-gate-boundary-prod`. The roles CloudFormation made carry them:
+
+```bash
+for s in stg prod; do
+  aws iam list-roles --profile default --query "Roles[?starts_with(RoleName, 'auth-gate-$s-') || starts_with(RoleName, 'auth-gate-console-$s-') || starts_with(RoleName, 'auth-gate-portal-$s-')].[RoleName,PermissionsBoundary.PermissionsBoundaryArn]" --output text
+done
+```
+
+Expect every stg role under `policy/auth-gate-boundary` and every prod role under
+`policy/auth-gate-boundary-prod`.
 
 **Check 2. Stg on its new names.** The `ci` run of 2f is green on the `-stg` hosts, and the demo
 works against `api-stg.authgatehq.com` (its smoke printed `smoke ok`, and a sign-in with a
