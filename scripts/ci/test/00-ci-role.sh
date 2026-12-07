@@ -21,6 +21,7 @@ case "$1 $2" in
   "iam get-role")
     [ "${ROLE:-new}" = new ] && { echo "An error occurred (NoSuchEntity) when calling the GetRole operation" >&2; exit 254; } ;;
   "iam list-attached-role-policies")
+    [ "${LIST_FAIL:-}" ] && { echo "An error occurred (ExpiredToken)" >&2; exit 254; }
     [ "${STALE:-}" ] && echo "arn:aws:iam::826113468815:policy/$STALE" ;;
 esac
 exit 0
@@ -41,8 +42,11 @@ grep -q "create-role.*--role-name ci-auth-gate-deploy-prod .*ci-trust-prod.json"
 ! grep -q "ci-trust.json" "$tmp/calls" || fail "prod: stg trust file used"
 ! grep -q "role-name ci-auth-gate-deploy " "$tmp/calls" || fail "prod: stg role touched"
 ! grep -E "policy/auth-gate-deployer(-edge)?-policy( |$)" "$tmp/calls" || fail "prod: unsuffixed policy used"
-grep -q "environment:prod" "$root/infra/ci-trust-prod.json" || fail "prod trust lacks the environment sub"
-! grep -q "refs/heads/main" "$root/infra/ci-trust-prod.json" || fail "prod trust accepts main"
+jq -e '[.Statement[].Condition | keys[]] == ["StringEquals"]
+  and .Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"]
+    == "repo:huy090202@100850219/auth-gate@1423990644:environment:prod"
+  and .Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:aud"] == "sts.amazonaws.com"' \
+  "$root/infra/ci-trust-prod.json" >/dev/null || fail "prod trust is not an exact match on the prod environment"
 
 # Why: the stg role must keep today's name, trust and two policies, and never hold prod's rights.
 # The default stage (no STAGE) must stay stg.
@@ -66,3 +70,9 @@ STAGE=prod ROLE=exists STALE=auth-gate-deployer-policy run
 grep -q "detach-role-policy.*--role-name ci-auth-gate-deploy-prod .*policy/auth-gate-deployer-policy$" "$tmp/calls" || fail "stale: not detached"
 STAGE=prod ROLE=exists STALE=auth-gate-ops-policy-prod run
 ! grep -q "detach-role-policy" "$tmp/calls" || fail "listed policy was detached"
+
+# Why: a failed listing that skipped the cleanup would print success with a stale policy still on
+# the role, so it must stop the script.
+LIST_FAIL=1 STAGE=prod ROLE=exists run
+[ "$rc" -ne 0 ] || fail "list failure: script did not stop"
+grep -q "cannot list the policies" "$tmp/out" || fail "list failure: message missing ($(cat "$tmp/out"))"

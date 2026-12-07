@@ -91,9 +91,11 @@ fi
 for policy_arn in "${policy_arns[@]}"; do
   aws iam attach-role-policy "${admin[@]}" --role-name "$role_name" --policy-arn "$policy_arn"
 done
-# Detach what an earlier run left on the role and this stage no longer lists.
-for attached_arn in $(aws iam list-attached-role-policies "${admin[@]}" --role-name "$role_name" \
-  --query 'AttachedPolicies[].PolicyArn' --output text); do
+# Detach what an earlier run left on the role and this stage no longer lists. A failed listing
+# stops the script: skipping the cleanup silently could leave stg's rights on the prod role.
+attached_arns="$(aws iam list-attached-role-policies "${admin[@]}" --role-name "$role_name" \
+  --query 'AttachedPolicies[].PolicyArn' --output text)" || die "cannot list the policies on $role_name; check the admin login and rerun"
+for attached_arn in $attached_arns; do
   case " ${policy_arns[*]} " in
     *" $attached_arn "*) ;;
     *)
