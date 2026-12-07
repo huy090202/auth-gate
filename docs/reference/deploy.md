@@ -271,6 +271,11 @@ Pick the `<LogicalId>` from the stack's failed events, and repeat for `auth-gate
 that one is stuck. Then rerun the newest failed run (rerunning an older run after newer merges
 deploys older code), or push a new commit.
 
+If a stg stack rolled back, CloudFormation also removed the `stage` tag that
+[rollout step 1a](../runbooks/rollout-prod.md#1-before-the-merge-admin) added by hand to the stg key
+and distributions, and CI then fails on AccessDenied. The preflight reports "run rollout step 1a";
+rerun 1a, then rerun the CI run.
+
 A deploy can also fail when stg has been idle for more than 30 days: the lifecycle rule has then
 expired the previous code zip that CloudFormation still references. Fix it the same way, by
 running a fresh deploy.

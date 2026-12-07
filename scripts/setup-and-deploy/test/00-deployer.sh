@@ -22,6 +22,12 @@ case "$1 $2" in
     echo key-1 ;;
   "kms list-resource-tags")
     case "$SCENARIO" in untagged) echo None ;; wrongtag) echo prod ;; *) echo stg ;; esac ;;
+  "cloudformation describe-stack-resource")
+    [ "$SCENARIO" = fresh ] && { echo "An error occurred (ValidationError) when calling the DescribeStackResource operation: Stack 'x' does not exist" >&2; exit 254; }
+    [ "$SCENARIO" = dist-lookup-denied ] && { echo "An error occurred (AccessDenied) when calling the DescribeStackResource operation" >&2; exit 254; }
+    echo E1234 ;;
+  "cloudfront list-tags-for-resource")
+    case "$SCENARIO" in dist-untagged) echo None ;; dist-wrongtag) echo prod ;; *) echo stg ;; esac ;;
   "iam get-policy") exit 254 ;;
   "configure get") echo configured ;;
 esac
@@ -58,3 +64,20 @@ for sc in tagged fresh; do
     || { echo "FAIL: $sc: prod boundary not created" >&2; exit 1; }
   : >"$tmp/calls"
 done
+
+# Why: stg's narrowed deployer policy lets CI change only distributions tagged stage=stg, so an
+# untagged or wrongly tagged stg distribution must stop the script before any policy is written.
+for sc in dist-untagged dist-wrongtag; do
+  run "$sc"
+  [ "$rc" -ne 0 ] || { echo "FAIL: $sc: script did not stop" >&2; exit 1; }
+  grep -q "distribution of auth-gate-stg lacks the tag stage=stg" "$tmp/out" || { echo "FAIL: $sc: message does not name the distribution" >&2; exit 1; }
+  ! grep -q "iam create-policy" "$tmp/calls" || { echo "FAIL: $sc: a policy was created" >&2; exit 1; }
+  : >"$tmp/calls"
+done
+
+# Why: as for the key, only a missing stack may skip the distribution check; AccessDenied that
+# skipped it would narrow stg's CI on distributions nobody looked at.
+run dist-lookup-denied
+[ "$rc" -ne 0 ] || { echo "FAIL: dist-lookup-denied: script did not stop" >&2; exit 1; }
+grep -q "AccessDenied" "$tmp/out" || { echo "FAIL: dist-lookup-denied: message does not show the error" >&2; exit 1; }
+! grep -q "iam create-policy" "$tmp/calls" || { echo "FAIL: dist-lookup-denied: a policy was created" >&2; exit 1; }
