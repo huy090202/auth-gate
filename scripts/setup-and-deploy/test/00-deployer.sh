@@ -17,7 +17,8 @@ echo "$*" >>"$CALLS"
 case "$1 $2" in
   "sts get-caller-identity") echo 826113468815 ;;
   "kms describe-key")
-    [ "$SCENARIO" = fresh ] && { echo "NotFoundException" >&2; exit 254; }
+    [ "$SCENARIO" = fresh ] && { echo "An error occurred (NotFoundException) when calling the DescribeKey operation" >&2; exit 254; }
+    [ "$SCENARIO" = denied ] && { echo "An error occurred (AccessDeniedException) when calling the DescribeKey operation" >&2; exit 254; }
     echo key-1 ;;
   "kms list-resource-tags")
     case "$SCENARIO" in untagged) echo None ;; wrongtag) echo prod ;; *) echo stg ;; esac ;;
@@ -40,6 +41,14 @@ for sc in untagged wrongtag; do
   ! grep -q "iam create-policy" "$tmp/calls" || { echo "FAIL: $sc: a policy was created" >&2; exit 1; }
   : >"$tmp/calls"
 done
+
+# Why: only a missing alias may skip the tag check; an expired login or AccessDenied that skipped it
+# would narrow stg's boundary on a key nobody looked at.
+run denied
+[ "$rc" -ne 0 ] || { echo "FAIL: denied: script did not stop" >&2; exit 1; }
+grep -q "AccessDenied" "$tmp/out" || { echo "FAIL: denied: message does not show the error" >&2; exit 1; }
+! grep -q "iam create-policy" "$tmp/calls" || { echo "FAIL: denied: a policy was created" >&2; exit 1; }
+: >"$tmp/calls"
 
 # Why: a tagged key, and a fresh account with no alias at all, must both go through.
 for sc in tagged fresh; do

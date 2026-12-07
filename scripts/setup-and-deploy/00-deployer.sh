@@ -60,14 +60,21 @@ ensure_boundary() {
     echo "created boundary $name"
   fi
 }
+tmp_err="$(mktemp)"
 # stg's narrowed boundary allows kms:Sign only on a key tagged stage=stg. Applied before that tag
-# exists, it would deny stg's verify and jwks functions, so refuse. A fresh account has no alias yet.
+# exists, it would deny stg's verify and jwks functions, so refuse. A fresh account has no alias yet;
+# only that NotFoundException skips the check. Any other error (expired login, AccessDenied, network)
+# stops here, so the boundary never narrows on a key nobody looked at.
 if stg_key="$(aws kms describe-key "${admin[@]}" --key-id alias/auth-gate-stg \
-  --query KeyMetadata.KeyId --output text 2>/dev/null)"; then
+  --query KeyMetadata.KeyId --output text 2>"$tmp_err")"; then
   stg_tag="$(aws kms list-resource-tags "${admin[@]}" --key-id "$stg_key" \
-    --query "Tags[?TagKey=='stage'].TagValue | [0]" --output text)"
+    --query "Tags[?TagKey=='stage'].TagValue | [0]" --output text)" \
+    || die "cannot read the tags of stg's signing key; check the admin login and rerun"
   [ "$stg_tag" = stg ] || die "stg's signing key (alias/auth-gate-stg) lacks the tag stage=stg. Tag the stg key and all three stg distributions first (spec section 8, step 1), then rerun"
+elif ! grep -q NotFoundException "$tmp_err"; then
+  die "cannot look up stg's signing key (alias/auth-gate-stg): $(head -c 300 "$tmp_err")"
 fi
+rm -f "$tmp_err"
 ensure_boundary "$BOUNDARY_NAME" stg
 ensure_boundary "$BOUNDARY_NAME-prod" prod
 
