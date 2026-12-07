@@ -107,6 +107,9 @@ params=("Stage=$STAGE" "AuthGateBaseUrl=${authgate_url%/}" "EmailFrom=$email_fro
 [[ -z "$DOMAIN" ]] || params+=("DomainName=$(app_host portal)" "CertificateArn=$CERT_ARN" "SupportEmail=support@$DOMAIN")
 # The WAF switch (read above): always passed, none when off. sam rejects empty overrides and an omitted one keeps the previous value, so only the sentinel detaches a web ACL.
 params+=("WebAclArn=${web_acl_arn:-none}")
+# Prod only: reserved concurrency (see reserved_concurrency in scripts/domain/lib.sh). Unset, a create gets the template default 0 and an update keeps the previous value.
+reserved="$(reserved_concurrency portal)"
+[[ -z "$reserved" ]] || params+=("ReservedConcurrency=$reserved")
 # The SAM bucket is shared by every project in the account; the deployer may write only
 # under auth-gate-* in it (infra/deployer-policy.json).
 sam deploy --template-file "$ROOT/infra/portal.yaml" \

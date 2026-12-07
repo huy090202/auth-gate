@@ -82,11 +82,14 @@ params=("Stage=$STAGE" "AuthGateBaseUrl=${authgate_url%/}" "PortalUrl=${portal_u
 [[ -z "$DOMAIN" ]] || params+=("DomainName=$(app_host admin)" "CertificateArn=$CERT_ARN")
 # The WAF switch (read above): always passed, none when off. sam rejects empty overrides and an omitted one keeps the previous value, so only the sentinel detaches a web ACL.
 params+=("WebAclArn=${web_acl_arn:-none}")
-# The same for CONSOLE_RESERVED_CONCURRENCY (0 reserves none): unset, a create gets the
+# CONSOLE_RESERVED_CONCURRENCY (0 reserves none) wins on any stage; otherwise prod reserves its
+# own value (reserved_concurrency in scripts/domain/lib.sh). Neither set: a create gets the
 # template default 0 and an update keeps the previous value.
 if [[ -n "${CONSOLE_RESERVED_CONCURRENCY:-}" ]]; then
   [[ "$CONSOLE_RESERVED_CONCURRENCY" =~ ^[0-9]+$ ]] || die "CONSOLE_RESERVED_CONCURRENCY must be a whole number"
   params+=("ReservedConcurrency=$CONSOLE_RESERVED_CONCURRENCY")
+elif [[ -n "$(reserved_concurrency console)" ]]; then
+  params+=("ReservedConcurrency=$(reserved_concurrency console)")
 fi
 # The SAM bucket is shared by every project in the account; the deployer may write only
 # under auth-gate-* in it (infra/deployer-policy.json).

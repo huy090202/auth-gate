@@ -10,6 +10,10 @@
 #                   certificate-arn parameter exists and that ACM certificate is ISSUED.
 #   app_host PREFIX echoes PREFIX.DOMAIN when STAGE is prod, PREFIX-STAGE.DOMAIN for any other
 #                   stage, and DOMAIN for an empty prefix (the apex is the same in every stage).
+#   reserved_concurrency FN
+#                   echoes the concurrency prod reserves for FN (verify|admin|jwks|portal|console:
+#                   100, 10, 10, 10, 10) when STAGE is prod, and nothing for any other stage, so
+#                   a stg load test cannot starve prod. Dies on any other FN.
 #   set_app_rate_limit API CLIENT_ID HEADERS_FILE TMPDIR
 #                   PATCHes the app client to burst 1000 and 500 a second (create ignores the
 #                   field). The admin key header comes from HEADERS_FILE, never argv. Dies when
@@ -59,6 +63,16 @@ app_host() {
   else
     echo "$1-$STAGE.$DOMAIN"
   fi
+}
+
+reserved_concurrency() {
+  local n
+  case "$1" in
+    verify) n=100 ;;
+    admin | jwks | portal | console) n=10 ;;
+    *) die "reserved_concurrency: unknown function '$1'" ;;
+  esac
+  [ "$STAGE" != prod ] || echo "$n"
 }
 
 set_app_rate_limit() {

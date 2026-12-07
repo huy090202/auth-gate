@@ -47,6 +47,12 @@ deploy() {
   local params=("Stage=$STAGE")
   [ -z "$DOMAIN" ] || params+=("DomainName=$(app_host api)" "CertificateArn=$CERT_ARN")
   [ -z "$1" ] || params+=("DistributionBaseUrl=$1")
+  # Prod only: reserved concurrency so a stg load test cannot starve it. Unset, a create gets the template default 0 and an update keeps the previous value.
+  local fn n
+  for fn in verify admin jwks; do
+    n="$(reserved_concurrency "$fn")"
+    [ -z "$n" ] || params+=("$(tr '[:lower:]' '[:upper:]' <<<"${fn:0:1}")${fn:1}ReservedConcurrency=$n")
+  done
   # Read once per run, passed on both passes. Off is the sentinel none: sam rejects empty overrides and an omitted one keeps the previous value, so neither could detach the web ACL.
   params+=("WebAclArn=${web_acl_arn:-none}")
   # The SAM bucket is shared by every project in the account; the deployer may write only

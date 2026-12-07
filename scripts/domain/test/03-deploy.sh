@@ -26,14 +26,14 @@ notfound() { echo "An error occurred (ParameterNotFound) when calling the GetPar
 case "$args" in
   *" ssm get-parameter "*)
     case "$args" in
-      *"/credo/auth-gate/t/domain "*) [ "$SCENARIO" = absent ] && notfound; echo authgatehq.com ;;
-      *"/credo/auth-gate/t/waf-acl-arn "*)
+      *"/credo/auth-gate/"*"/domain "*) [ "$SCENARIO" = absent ] && notfound; echo authgatehq.com ;;
+      *"/credo/auth-gate/"*"/waf-acl-arn "*)
         case "${WAF:-off}" in
           off) notfound ;;
           on) echo arn:aws:wafv2:us-east-1:111122223333:global/webacl/auth-gate-t/abc ;;
           *) echo "An error occurred (AccessDeniedException) when calling the GetParameter operation" >&2; exit 254 ;;
         esac ;;
-      *"/credo/auth-gate/t/certificate-arn "*) echo arn:aws:acm:us-east-1:111122223333:certificate/abc ;;
+      *"/credo/auth-gate/"*"/certificate-arn "*) echo arn:aws:acm:us-east-1:111122223333:certificate/abc ;;
       *) echo "stub: unexpected parameter: $args" >&2; exit 255 ;;
     esac ;;
   *" acm describe-certificate "*)
@@ -105,5 +105,16 @@ WAF=broken run absent
 if [ "$rc" -ne 0 ] && [ ! -s "$SAM_LOG" ]; then
   ok "WAF switch unreadable: dies before sam deploy"
 else nok "WAF switch unreadable did not stop the deploy (rc=$rc)"; cat "$SAM_LOG" "$tmp/out"; fi
+
+# Why: prod's reservation is what stops a stg load test starving prod; stg must keep the
+# unreserved pool.
+unset TWOPASS
+for stage in prod stg dev; do
+  WAF=off STAGE=$stage run absent
+  got="$(grep -o -e '[A-Za-z]*ReservedConcurrency=[0-9]*' "$SAM_LOG" | sort | tr '\n' ' ' || true)"
+  if [ "$stage" = prod ]; then want="AdminReservedConcurrency=10 JwksReservedConcurrency=10 VerifyReservedConcurrency=100 "; else want=""; fi
+  if [ "$rc" -eq 0 ] && [ "$got" = "$want" ]; then ok "STAGE=$stage: reserved concurrency '$got'"
+  else nok "STAGE=$stage: reserved concurrency '$got', want '$want' (rc=$rc)"; cat "$SAM_LOG" "$tmp/out"; fi
+done
 
 exit "$fail"

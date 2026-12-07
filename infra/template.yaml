@@ -25,6 +25,30 @@ Parameters:
       Set by 03-deploy.sh only, when DomainName is empty: https://<distribution domain>
       read from the previous deploy. Breaks the Function -> Url -> Distribution ->
       BASE_URL cycle (see 03-deploy.sh).
+  VerifyReservedConcurrency:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: >-
+      Concurrent executions reserved for the verify function; 0 reserves none. Set by the deploy script on
+      prod only: Lambda refuses a reservation that would take unreserved concurrency below
+      its minimum, which would roll back the deploy.
+  AdminReservedConcurrency:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: >-
+      Concurrent executions reserved for the admin function; 0 reserves none. Set by the deploy script on
+      prod only: Lambda refuses a reservation that would take unreserved concurrency below
+      its minimum, which would roll back the deploy.
+  JwksReservedConcurrency:
+    Type: Number
+    Default: 0
+    MinValue: 0
+    Description: >-
+      Concurrent executions reserved for the jwks function; 0 reserves none. Set by the deploy script on
+      prod only: Lambda refuses a reservation that would take unreserved concurrency below
+      its minimum, which would roll back the deploy.
   WebAclArn:
     Type: String
     Default: none
@@ -36,6 +60,9 @@ Parameters:
 Conditions:
   HasDomain: !Not [!Equals [!Ref DomainName, ""]]
   HasWaf: !Not [!Equals [!Ref WebAclArn, none]]
+  HasVerifyReservedConcurrency: !Not [!Equals [!Ref VerifyReservedConcurrency, 0]]
+  HasAdminReservedConcurrency: !Not [!Equals [!Ref AdminReservedConcurrency, 0]]
+  HasJwksReservedConcurrency: !Not [!Equals [!Ref JwksReservedConcurrency, 0]]
   HasDistributionBaseUrl: !Not [!Equals [!Ref DistributionBaseUrl, ""]]
 
 Globals:
@@ -84,6 +111,7 @@ Resources:
       # alias is already gone when CloudFormation deletes the key.
       Tags:
         - { Key: app, Value: auth-gate }
+        - { Key: stage, Value: !Ref Stage }
       KeyPolicy:
         Version: "2012-10-17"
         Statement:
@@ -105,6 +133,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub auth-gate-${Stage}-verify
+      ReservedConcurrentExecutions: !If [HasVerifyReservedConcurrency, !Ref VerifyReservedConcurrency, !Ref AWS::NoValue]
       # argon2id on the PIN is the main cost of a check; it gets more CPU with more memory.
       MemorySize: 1024
       Environment:
@@ -144,6 +173,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub auth-gate-${Stage}-admin
+      ReservedConcurrentExecutions: !If [HasAdminReservedConcurrency, !Ref AdminReservedConcurrency, !Ref AWS::NoValue]
       Environment:
         Variables:
           ROLE: admin
@@ -176,6 +206,7 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: !Sub auth-gate-${Stage}-jwks
+      ReservedConcurrentExecutions: !If [HasJwksReservedConcurrency, !Ref JwksReservedConcurrency, !Ref AWS::NoValue]
       Environment:
         Variables:
           ROLE: jwks
@@ -215,6 +246,7 @@ Resources:
       # The deployer may change only distributions with this tag (infra/deployer-policy.json).
       Tags:
         - { Key: app, Value: auth-gate }
+        - { Key: stage, Value: !Ref Stage }
       DistributionConfig:
         Enabled: true
         Comment: !Sub auth-gate ${Stage}
