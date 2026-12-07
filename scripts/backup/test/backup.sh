@@ -22,6 +22,7 @@ case "$args" in
   *" dynamodb create-backup "*)
     [ "${CREATE_FAIL:-}" != 1 ] || { echo "boom" >&2; exit 254; } ;;
   *" dynamodb list-backups "*)
+    [ "${LIST_FAIL:-}" != 1 ] || { echo "AccessDenied" >&2; exit 254; }
     t="$(arg --table-name "$@")"; start="$(arg --exclusive-start-backup-arn "$@")"
     f="$STATE/$t"; [ -f "$f" ] || : >"$f"
     from=1
@@ -77,6 +78,11 @@ if [ "$rc" -eq 0 ] && [ "$(deleted)" = "${names[0]} ${names[1]} " ]; then ok pru
 rm -f "${STATE:?}"/*; mapfile -t names < <(script_names "$t" 12); seed "$t" "${names[@]}"
 CREATE_FAIL=1 run stg
 if [ "$rc" -ne 0 ] && ! grep -q "delete-backup" "$CALLS"; then ok create_failure_exits; else bad create_failure_exits; fi
+
+# Why: a list that fails must fail the job; a swallowed error would make a broken prune look like a pass.
+rm -f "${STATE:?}"/*; mapfile -t names < <(script_names "$t" 12); seed "$t" "${names[@]}"
+LIST_FAIL=1 run stg
+if [ "$rc" -ne 0 ] && ! grep -q "delete-backup" "$CALLS"; then ok list_failure_exits; else bad "list_failure_exits ($rc)"; fi
 
 # Why: STAGE=prod must back up prod's tables; lib.sh defaults STAGE to stg, which would back up the wrong ones.
 rm -f "${STATE:?}"/*

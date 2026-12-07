@@ -47,7 +47,10 @@ list_script_backups() {
 for t in $(backup_tables); do
   # Newest first by the timestamp inside the name: the names of one table share a prefix, so a
   # plain reverse sort orders them by time (and the sha only breaks a same-second tie).
-  doomed="$(list_script_backups "$t" | grep -E "^$t-[0-9]{8}T[0-9]{6}-[0-9a-f]{7} " | sort -r | tail -n +$((keep + 1)))" || true
+  all="$(list_script_backups "$t")" || die "list-backups failed for $t"
+  # grep exits 1 on no match, which is fine; any other status is an error.
+  matched="$(grep -E "^$t-[0-9]{8}T[0-9]{6}-[0-9a-f]{7} " <<<"$all")" || [ $? -eq 1 ] || die "filtering backups failed for $t"
+  doomed="$(sort -r <<<"$matched" | tail -n +$((keep + 1)))"
   while read -r name arn; do
     [ -n "$name" ] || continue
     aws dynamodb delete-backup --region "$REGION" --backup-arn "$arn" >/dev/null || die "delete-backup failed for $name"

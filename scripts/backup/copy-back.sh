@@ -28,6 +28,7 @@ for s in stg prod; do
     [ "$t" != "$from" ] || die "--from $from is a live table"
   done
 done
+[[ "$from" =~ ^$to-restore-[0-9]{8}T[0-9]{6}$ ]] || die "--from must be a restore of $to (named $to-restore-<stamp>)"
 
 umask 077
 tmp="$(mktemp -d)"

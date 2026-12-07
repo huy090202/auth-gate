@@ -74,6 +74,10 @@ if [ "$rc" -ne 0 ] && [ ! -s "$CALLS" ]; then ok copyback_refuses_other_stage_li
 run "" --from auth-gate-stg-restore-20261207T010101 --to auth-gate-stg-restore-20261207T020202
 if [ "$rc" -ne 0 ] && grep -q "not a live table" <<<"$out" && [ ! -s "$CALLS" ]; then ok copyback_refuses_non_live_target; else bad copyback_refuses_non_live_target; fi
 
+# Why: the portal's restore copied into the AuthGate table would mix two data sets.
+run "" --from auth-gate-portal-stg-restore-20261207T010101 --to auth-gate-stg
+if [ "$rc" -ne 0 ] && grep -q "must be a restore of" <<<"$out" && [ ! -s "$CALLS" ]; then ok copyback_refuses_foreign_restore; else bad copyback_refuses_foreign_restore; fi
+
 # Why: an empty match is not an error and must not ask for a confirmation or write.
 MATCH=0 run "" "${base[@]}" --pk-prefix zzz --apply
 if [ "$rc" -eq 0 ] && [ "$(writes)" = 0 ]; then ok copyback_empty_prefix_match; else bad "copyback_empty_prefix_match ($out)"; fi

@@ -20,6 +20,9 @@ done
 [ -n "$table" ] || die "--table is required"
 [ -n "$to_time$backup_arn" ] || die "give --to-time or --backup"
 [ -z "$to_time" ] || [ -z "$backup_arn" ] || die "give --to-time or --backup, not both"
+[ -z "$to_time" ] || [[ "$to_time" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+  || die "--to-time must be UTC like 2026-12-07T01:00:00Z"
+[ -z "$backup_arn" ] || [[ "$backup_arn" == *":table/$table/backup/"* ]] || die "--backup is not a backup of $table"
 is_live_table "$table" || die "$table is not a live table of stage $STAGE"
 
 target="$table-restore-$(date -u +%Y%m%dT%H%M%S)"
