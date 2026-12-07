@@ -124,11 +124,10 @@ environment, name `prod`.
 
 The web UI path, if the `gh` CLI is not installed: Settings, Environments, New environment `prod`;
 Deployment branches and tags, Selected branches and tags, add `main`; then Environment variables, Add
-variable, once for each of the two. Deployment-branch rules on an Environment of a **private**
-repository need a paid GitHub plan. If the option is missing, the branch limit is unavailable: the
-gate (`prod-gate.sh`) and the role's trust in the Environment `prod` are then the only controls, and
-a modified workflow dispatched from another branch is not stopped by GitHub. Know that before you go
-on.
+variable, once for each of the two. The repository is public, so deployment-branch rules are
+available on the free plan. The branch rule on `prod` (limited to `main`) is the control that stops
+anyone dispatching a modified workflow from another branch, and it **must be set**: the gate and the
+role's trust alone do not stop that.
 
 The same with the `gh` CLI, from any directory (every command names the repository):
 
