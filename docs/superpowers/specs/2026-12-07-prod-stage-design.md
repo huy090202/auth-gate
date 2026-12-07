@@ -122,7 +122,10 @@ stays account-wide, as it is today. The policy lists each one with its reason.
 **Known gap.** The account-wide CloudFront Update and Delete rights on response-headers policies,
 cache policies and origin access controls stay on `*`: their IDs are unknown before creation and
 they cannot be tagged. So stg's CI, which runs only from `main`, could alter prod's headers or
-cache policy. It still cannot reach prod's data or keys.
+cache policy. The local IAM user `auth-gate-deployer` has a long-lived key and holds the same stg
+pair, so it is a second holder of the gap. The impact: a changed OAC (for example, signing set to
+never) breaks prod's Console and Portal site origins (S3 403), and a changed headers policy can
+strip CSP or HSTS. Neither reaches data or keys, and the next prod deploy restores both.
 
 **Identities:**
 
@@ -137,7 +140,7 @@ cache policy. It still cannot reach prod's data or keys.
 `auth-gate-boundary-prod`. Its tables, SSM paths, log groups and avatar buckets name the stage, and
 its KMS conditions require `aws:ResourceTag/stage = <stage>`. Each rendered deployer policy lets
 its deployer create roles only under its own stage's boundary, and the templates
-(`template.yaml`, `console.yaml`, `portal.yaml`) pick the boundary with an `IsProd` condition. A
+(`template.yaml`, `console.yaml`, `portal.yaml`) pick the boundary with an `IsStg` condition. A
 shared boundary would let stg's CI make a role that reaches prod's table, parameters and key. No
 deployer policy grants a right to change either boundary policy.
 
@@ -284,8 +287,11 @@ the task.
 The full commands go in a runbook, `docs/runbooks/rollout-prod.md`.
 
 1. **Before the merge (admin profile):**
-   - `00-deployer.sh` renders and applies the per-stage policies.
-   - Tag stg's KMS key and distribution with `stage = stg`.
+   - Tag stg's KMS key and all three stg distributions with `stage = stg`.
+   - Then `00-deployer.sh` renders and applies the per-stage policies. The tags come first because
+     stg's narrowed boundary allows `kms:Sign` and `GetPublicKey` only on a key tagged
+     `stage = stg`: applied before the tag, it would deny stg's verify and jwks functions. The
+     script refuses to run if stg's key lacks the tag.
    - `00-ci-role.sh prod` creates `ci-auth-gate-deploy-prod`.
    - Create the GitHub Environment `prod`, limited to `main`.
 2. **Move stg:**

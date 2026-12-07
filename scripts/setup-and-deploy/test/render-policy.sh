@@ -84,10 +84,16 @@ for st in stg prod; do
     "$(arn dynamodb "table/auth-gate-portal-$st")" "$(arn kms "alias/auth-gate-$st")" \
     "$(arn ssm "parameter/credo/auth-gate-console/$st/key")" "$(arn iam "role/auth-gate-console-$st-ConsoleRole-X")" \
     "$(arn cloudformation "stack/auth-gate-waf-$st/id")"
+  # One real ARN per resource each role policy names in template.yaml, console.yaml and portal.yaml.
   covered "$st" role-boundary.json \
-    "$(arn logs "log-group:/aws/lambda/auth-gate-$st-verify")" "$(arn logs "log-group:/aws/lambda/auth-gate-console-$st:*")" \
-    "$(arn dynamodb "table/auth-gate-$st")" "$(arn ssm "parameter/credo/auth-gate-portal/$st/key")" \
-    "arn:aws:s3:::auth-gate-portal-$st-avatars-826113468815/avatars/x"
+    "$(arn logs "log-group:/aws/lambda/auth-gate-$st-verify")" \
+    "$(arn logs "log-group:/aws/lambda/auth-gate-console-$st")" "$(arn logs "log-group:/aws/lambda/auth-gate-console-$st:*")" \
+    "$(arn logs "log-group:/aws/lambda/auth-gate-portal-$st")" "$(arn logs "log-group:/aws/lambda/auth-gate-portal-$st:*")" \
+    "$(arn dynamodb "table/auth-gate-$st")" "$(arn dynamodb "table/auth-gate-console-$st")" "$(arn dynamodb "table/auth-gate-portal-$st")" \
+    "$(arn ssm "parameter/credo/auth-gate/$st/key")" "$(arn ssm "parameter/credo/auth-gate-console/$st/key")" \
+    "$(arn ssm "parameter/credo/auth-gate-portal/$st/key")" \
+    "arn:aws:s3:::auth-gate-portal-$st-avatars-826113468815/avatars/x" "arn:aws:s3:::auth-gate-portal-$st-avatars-826113468815/pending/x" \
+    "arn:aws:s3:::auth-gate-console-$st-avatars-826113468815/avatars/x" "arn:aws:s3:::auth-gate-console-$st-avatars-826113468815/pending/x"
 done
 covered prod ops-policy.json \
   "arn:aws:dynamodb:ap-southeast-1:826113468815:table/auth-gate-console-prod/backup/b1" \

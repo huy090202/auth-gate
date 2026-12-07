@@ -70,12 +70,17 @@
       "Action": [
         "cloudwatch:PutMetricAlarm",
         "cloudwatch:DeleteAlarms",
-        "cloudwatch:DescribeAlarms",
         "cloudwatch:TagResource",
         "cloudwatch:UntagResource",
         "cloudwatch:ListTagsForResource"
       ],
       "Resource": "arn:aws:cloudwatch:ap-southeast-1:826113468815:alarm:auth-gate-${STAGE}-*"
+    },
+    {
+      "Sid": "DescribeAlarmsHasNoUsableResourceScope",
+      "Effect": "Allow",
+      "Action": "cloudwatch:DescribeAlarms",
+      "Resource": "*"
     },
     {
       "Sid": "ManageTheMetricFilters",

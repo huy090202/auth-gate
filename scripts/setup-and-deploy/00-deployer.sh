@@ -60,6 +60,14 @@ ensure_boundary() {
     echo "created boundary $name"
   fi
 }
+# stg's narrowed boundary allows kms:Sign only on a key tagged stage=stg. Applied before that tag
+# exists, it would deny stg's verify and jwks functions, so refuse. A fresh account has no alias yet.
+if stg_key="$(aws kms describe-key "${admin[@]}" --key-id alias/auth-gate-stg \
+  --query KeyMetadata.KeyId --output text 2>/dev/null)"; then
+  stg_tag="$(aws kms list-resource-tags "${admin[@]}" --key-id "$stg_key" \
+    --query "Tags[?TagKey=='stage'].TagValue | [0]" --output text)"
+  [ "$stg_tag" = stg ] || die "stg's signing key (alias/auth-gate-stg) lacks the tag stage=stg. Tag the stg key and all three stg distributions first (spec section 8, step 1), then rerun"
+fi
 ensure_boundary "$BOUNDARY_NAME" stg
 ensure_boundary "$BOUNDARY_NAME-prod" prod
 
