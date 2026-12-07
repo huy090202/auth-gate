@@ -250,7 +250,7 @@ aws s3api get-bucket-lifecycle-configuration --bucket "$bucket" --query 'Rules[]
 
 Expect the trust policy with `aud` `sts.amazonaws.com` and the `sub` above, the policies
 `auth-gate-deployer-policy` and `auth-gate-deployer-edge-policy` (for the prod role, with
-`role=ci-auth-gate-deploy-prod`: `:environment:prod` and the three `-prod` policies), and both `auth-gate-artifacts-*` rule IDs next to every rule that
+`role=ci-auth-gate-deploy-prod`: `:environment:prod` and the three `-prod` policies), and the six `auth-gate-artifacts-*-stg` rule IDs next to every rule that
 was there before. A green first run of the `deploy` job proves the rest.
 
 A shell that exports `AWS_ACCESS_KEY_ID` makes the scripts use those credentials instead of the
@@ -455,6 +455,11 @@ two metric filters on verify's log and 10 alarms: throttles on each of the five 
 verify and admin, verify 5xx, KMS throttling and DynamoDB throttling. Each notifies on `ALARM` and
 on `OK`. The stack is deployed by hand after the first prod smoke (the filters need the log group
 that verify's first invocation creates) and before the first workflow run (the preflight needs it).
+
+**Stuck stack.** A prod stack in `UPDATE_ROLLBACK_FAILED` is recovered under admin with
+`aws cloudformation continue-update-rollback --stack-name <stack> --profile default`, adding
+`--resources-to-skip <LogicalId>` when needed. The SAM artifact expiry covers stg's prefixes only, so
+prod's artifacts stay for any rollback.
 
 **Rollback.** Run `deploy-prod.yml` again with an earlier good `sha`. If data was damaged, restore
 from the backup made just before the bad deploy and copy back what is needed.

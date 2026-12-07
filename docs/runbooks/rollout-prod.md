@@ -145,6 +145,17 @@ gh api repos/huy090202/auth-gate/environments/prod/deployment-branch-policies --
 
 Expect the two variables listed, and `main` as the only branch policy.
 
+**1e. Rerun the SAM lifecycle rules once (admin).** The expiry rules now cover stg's artifact
+prefixes only (`auth-gate-stg/`, `auth-gate-console-stg/`, `auth-gate-portal-stg/`). The old rule
+expired everything under `auth-gate-`, prod's artifacts included, and a prod rollback after 30 days
+would then fail. Rerunning replaces the old rule IDs and keeps the other projects' rules.
+
+```bash
+cd /home/work/auth-gate/feat-prod && ADMIN_PROFILE=default scripts/ci/00-sam-lifecycle.sh
+```
+
+Expect `rules after:` to list six `auth-gate-artifacts-*-stg` IDs next to the rules that were there.
+
 ## 2. Move stg to its new names (admin, then deployer): stg and the demo are down
 
 Prod takes `api.`, `admin.` and `portal.authgatehq.com`. Stg moves to `api-stg.`, `admin-stg.` and
@@ -713,10 +724,17 @@ Prod is done when the seven checks have their evidence.
 - **Step 1a or 1b.** Nothing is merged. Fix and rerun; every command is repeatable.
 - **Step 2 after the merge.** Fix forward. Stg holds test data only. A failed CI deploy is rerun from
   the Actions tab (rerun the newest run only).
+  If any stg stack rolled back, CloudFormation removed the `stage` tag that 1a added by hand, and
+  CI then loops on AccessDenied: rerun 1a, then rerun the CI run. The preflight says
+  "run rollout step 1a" when the tag is missing.
 - **Step 3.** A stack that fails its first create is left in `ROLLBACK_COMPLETE`; delete it
   (`aws cloudformation delete-stack --stack-name <stack> --profile default`) and run the step again.
   The tables have deletion protection, so a stack with a table needs `99-purge.sh --prod` (or the
   Console's or the Portal's `purge.sh --prod`) first; each asks you to type `purge prod`. Do not
   purge a prod stack that holds data you want.
+- **A prod stack stuck in `UPDATE_ROLLBACK_FAILED`.** Under admin:
+  `aws cloudformation continue-update-rollback --stack-name <stack> --profile default`, adding
+  `--resources-to-skip <LogicalId>` for a resource that cannot roll back. Then run
+  `deploy-prod.yml` again.
 - **`register-client.sh prod` failed after it stored the key.** Do not rerun it: it refuses (the key is
   stored), and `--replace` registers a second client. Read its message: it names the recovery.

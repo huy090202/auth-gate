@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Add two lifecycle rules for SAM deploy artifacts under the prefix auth-gate- to the SAM
+# Add lifecycle rules (expire + delete-marker cleanup, one pair per prefix) for the stg SAM deploy
+# artifacts (auth-gate-stg/, auth-gate-console-stg/, auth-gate-portal-stg/); prod never expires. They go to the SAM
 # bucket that `sam deploy --resolve-s3` uses. The bucket is shared with other projects, and
 # put-bucket-lifecycle-configuration replaces the whole configuration, so the existing rules
 # are read first and kept; only rules whose ID starts with auth-gate-artifacts- are replaced.
