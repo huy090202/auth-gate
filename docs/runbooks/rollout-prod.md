@@ -185,7 +185,7 @@ ADMIN_PROFILE=default AWS_REGION=ap-southeast-1 scripts/domain/dns-records.sh st
 
 Expect rows `api-stg`, `admin-stg` and `portal-stg`, each a CNAME to a `*.cloudfront.net` name
 (read from the stacks' `DistributionDomain` outputs). Add those three records in Cloudflare and leave
-the existing `api`, `admin` and `portal` records alone for now. Then check:
+the existing `api`, `admin` and `portal` records alone for now (2g deletes them, after stg is back). Then check:
 
 ```bash
 for h in api-stg admin-stg portal-stg; do
@@ -261,12 +261,32 @@ and **re-run that run** (Re-run all jobs): the prod gate trusts only the `ci.yml
 commit, so a `workflow_dispatch` run of `ci.yml` does not count for step 6. Wait until it is green.
 This is check 2.
 
+**2g. Release the bare names in Cloudflare.** Delete the three CNAME records `api`, `admin` and
+`portal`. Keep the `-stg` records, `@`, the ACM validation record and the DKIM records. After 2f
+nothing uses the bare names: stg's distributions dropped them at the merge deploy, and the demo
+calls `api-stg`. The records still point at stg's distributions, though, and CloudFront refuses to
+put an alias on a new distribution while a DNS record for that name points at another one
+(`409 ... incorrectly configured DNS record that points to another CloudFront distribution`). The
+prod stack of 3b would then roll back, and its deletion-protected table would leave it in
+`ROLLBACK_FAILED` (see [If a step fails](#if-a-step-fails)). Each name is added again in step 3,
+pointing at prod, once its distribution exists. Check that none of the three resolves any more:
+
+```bash
+for h in api admin portal; do
+  getent ahostsv4 "$h.authgatehq.com" >/dev/null && echo "still resolves: $h" || echo "gone: $h"
+done
+```
+
+Expect three `gone` lines. Until step 3 adds them back, do not open the three names in a browser:
+a resolver may cache the empty answer for up to 30 minutes.
+
 ## 3. First prod deploy (admin)
 
 All of step 3 runs under admin, from the `main` worktree, because the deployer cannot create stacks
 (the KMS key and the distributions are created with tags). The order is not free; each line needs
 the ones before it:
 
+- the bare DNS records gone (2g) before any prod stack (CloudFront refuses their names otherwise);
 - SSM first (the stacks read it);
 - AuthGate before the DNS record `api` (the record needs the distribution);
 - the `api` record before the smoke setup (which calls `https://api.authgatehq.com`);
@@ -314,9 +334,9 @@ ADMIN_PROFILE=default scripts/domain/dns-records.sh prod
 
 Expect `BaseUrl: https://api.authgatehq.com`. The table's `@` row (the auth-app apex) reads `pending`:
 ignore it, the apex stays with the docs site. The deploy sets reserved concurrency 100 on verify and
-10 each on admin and jwks. A CloudFront create takes several minutes. In Cloudflare, **edit** the
-existing `api` CNAME (it points at stg's distribution) to the target of the `api` row. Then wait
-until prod answers:
+10 each on admin and jwks. A CloudFront create takes several minutes. In Cloudflare, **add** the
+CNAME `api` (DNS only) with the target of the `api` row; 2g deleted the old one. Then wait until
+prod answers:
 
 ```bash
 up=0
@@ -351,9 +371,11 @@ Expect `registered smoke-prod; wrote /credo/auth-gate/prod/smoke-key (SecureStri
 `... already exist; nothing changed`. If it stops after the key is stored, its message says what to
 delete before running it again.
 
-**3d. The Portal on `portal.` (two passes).** The Turnstile secret is Cloudflare's, so it cannot be
-generated: you type it once; it is written to SSM (`/credo/auth-gate-portal/prod/turnstile-secret`)
-and never printed. The site key is the same widget's, read from stg's stack.
+**3d. The Portal on `portal.` (two passes).** Prod uses stg's Turnstile widget (2a added
+`portal.authgatehq.com` to it), so the site key is read from stg's stack and the secret from stg's
+SSM parameter `/credo/auth-gate-portal/stg/turnstile-secret`. The first deploy writes the secret to
+`/credo/auth-gate-portal/prod/turnstile-secret`; it is never printed, and a parameter that exists is
+kept. Only if stg's parameter is missing does the block ask you to type the secret.
 
 ```bash
 cd /home/work/auth-gate/main && (
@@ -364,7 +386,9 @@ TURNSTILE_SITE_KEY="$(aws cloudformation describe-stacks --stack-name auth-gate-
   --query "Stacks[0].Parameters[?ParameterKey=='TurnstileSiteKey'].ParameterValue" --output text)"
 [[ -n "$TURNSTILE_SITE_KEY" && "$TURNSTILE_SITE_KEY" != None ]] || { echo "no TurnstileSiteKey on stg's stack" >&2; exit 1; }
 export TURNSTILE_SITE_KEY
-read -rsp 'Turnstile secret: ' TURNSTILE_SECRET; echo
+TURNSTILE_SECRET="$(aws ssm get-parameter --name /credo/auth-gate-portal/stg/turnstile-secret \
+  --with-decryption --query Parameter.Value --output text 2>/dev/null)" || TURNSTILE_SECRET=""
+[[ -n "$TURNSTILE_SECRET" ]] || { read -rsp 'Turnstile secret: ' TURNSTILE_SECRET; echo; }
 export TURNSTILE_SECRET
 scripts/portal/deploy.sh                          # pass 1: /api is down (502) until the client id is set
 scripts/portal/register-client.sh prod            # prints AUTHGATE_CLIENT_ID=<client-id>
@@ -375,10 +399,12 @@ ADMIN_PROFILE=default scripts/domain/dns-records.sh prod
 )
 ```
 
-The deploy reserves 10 concurrent executions for the Portal. In Cloudflare, edit the `portal` CNAME
-to the target of the `portal` row, wait until it answers, then smoke it (read-only):
+The deploy reserves 10 concurrent executions for the Portal. In Cloudflare, **add** the CNAME
+`portal` (DNS only) with the target of the `portal` row, wait until it answers, then smoke it
+(read-only):
 
 ```bash
+for i in $(seq 30); do curl -sS -o /dev/null -w '%{http_code}' https://portal.authgatehq.com/ | grep -q '^200$' && { echo "portal 200"; break; } || sleep 10; done
 cd /home/work/auth-gate/main && (
 AWS_PROFILE=default STAGE=prod scripts/portal/smoke.sh
 )
@@ -399,9 +425,12 @@ ADMIN_PROFILE=default scripts/domain/dns-records.sh prod
 )
 ```
 
-Edit the `admin` CNAME in Cloudflare to the target of the `admin` row, wait until it answers, then:
+In Cloudflare, **add** the CNAME `admin` (DNS only) with the target of the `admin` row, wait until it
+answers, then smoke it (read-only). The Bruno request `04-wrong-password` is skipped until 3f
+creates an admin; that is expected.
 
 ```bash
+for i in $(seq 30); do curl -sS -o /dev/null -w '%{http_code}' https://admin.authgatehq.com/ | grep -q '^200$' && { echo "admin 200"; break; } || sleep 10; done
 cd /home/work/auth-gate/main && (
 AWS_PROFILE=default STAGE=prod scripts/console/smoke.sh
 )
@@ -450,6 +479,9 @@ aws sns list-subscriptions-by-topic --topic-arn "arn:aws:sns:$AWS_REGION:$acct:a
 
 Expect `email` and a full subscription ARN, not `PendingConfirmation`. Until you click, no alarm mail
 reaches you. The confirmation link expires after 3 days; redeploying the stack does not resend it.
+Once you confirm, expect about ten `OK: "auth-gate-prod-..."` mails within minutes: every alarm starts
+in `INSUFFICIENT_DATA` and notifies on its first move to `OK`. That happens once; later mails come
+only when an alarm fires and when it clears.
 
 ## 5. The restore rehearsal (admin): check 5
 
@@ -641,12 +673,19 @@ exit "$fails"
 Expect 33 `PASS` lines and no `FAIL`, then the tags of the two keys: `app = auth-gate` and
 `stage = stg` or `prod`. The proofs for the boundaries are the policies' own statements: stg's
 `ChangeRolesOnlyUnderTheBoundary` names `auth-gate-boundary` and prod's names
-`auth-gate-boundary-prod`. The roles CloudFormation made carry them:
+`auth-gate-boundary-prod`. The roles CloudFormation made carry them. `list-roles` never returns
+a role's boundary (it would print `None` for every role), so the block lists the names and asks
+`get-role` for each:
 
 ```bash
+(
+export AWS_PROFILE=default
 for s in stg prod; do
-  aws iam list-roles --profile default --query "Roles[?starts_with(RoleName, 'auth-gate-$s-') || starts_with(RoleName, 'auth-gate-console-$s-') || starts_with(RoleName, 'auth-gate-portal-$s-')].[RoleName,PermissionsBoundary.PermissionsBoundaryArn]" --output text
+  for r in $(aws iam list-roles --query "Roles[?starts_with(RoleName, 'auth-gate-$s-') || starts_with(RoleName, 'auth-gate-console-$s-') || starts_with(RoleName, 'auth-gate-portal-$s-')].RoleName" --output text); do
+    printf '%s\t%s\n' "$r" "$(aws iam get-role --role-name "$r" --query 'Role.PermissionsBoundary.PermissionsBoundaryArn' --output text)"
+  done
 done
+)
 ```
 
 Expect every stg role under `policy/auth-gate-boundary` and every prod role under
@@ -747,6 +786,30 @@ Prod is done when the seven checks have their evidence.
     AWS_PROFILE=default aws ssm delete-parameter --region ap-southeast-1 --name "/credo/auth-gate/prod/$p"
   done
   AWS_PROFILE=default STAGE=prod ADMIN_PROFILE=default scripts/setup-and-deploy/05-smoke-prod-setup.sh
+  ```
+- **A first prod create in `ROLLBACK_FAILED`.** CloudFormation could not delete the new table,
+  because it has deletion protection; everything else is gone. The usual cause is a bare DNS
+  record still pointing at stg (the stack events show a CloudFront `409 ... points to another
+  CloudFront distribution`): do 2g first. A table this new is empty, so the block below checks
+  that, then deletes the table and the stack. It stops before deleting anything if the table holds
+  an item. Then run the step again.
+
+  ```bash
+  (
+  set -euo pipefail
+  export AWS_PROFILE=default AWS_REGION=ap-southeast-1
+  stack=auth-gate-prod table=auth-gate-prod   # or auth-gate-portal-prod / auth-gate-console-prod
+  n="$(aws dynamodb scan --table-name "$table" --select COUNT --query Count --output text)"
+  echo "items in $table: $n"
+  [ "$n" = 0 ] || { echo "STOP: table is not empty" >&2; exit 1; }
+  aws dynamodb update-table --table-name "$table" --no-deletion-protection-enabled >/dev/null
+  aws dynamodb wait table-exists --table-name "$table"
+  aws dynamodb delete-table --table-name "$table" >/dev/null
+  aws dynamodb wait table-not-exists --table-name "$table"
+  aws cloudformation delete-stack --stack-name "$stack"
+  aws cloudformation wait stack-delete-complete --stack-name "$stack"
+  echo "table and stack deleted"
+  )
   ```
 - **A prod stack stuck in `UPDATE_ROLLBACK_FAILED`.** Under admin:
   `aws cloudformation continue-update-rollback --stack-name <stack> --profile default`, adding
