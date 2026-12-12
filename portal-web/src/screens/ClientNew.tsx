@@ -1,3 +1,4 @@
+import { relatedOriginsError } from '@authgate/web-kit/client-form';
 import { Anchor, Button, Group, TextInput } from '@mantine/core';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
@@ -44,8 +45,17 @@ export function ClientNew() {
       };
     }
     if (form.tokenTtl.trim()) body.tokenTtlSec = parseWhole(form.tokenTtl);
+    const related = splitOrigins(form.relatedOrigins);
+    if (related.length > 0) body.relatedOrigins = related;
     await a.run(async () => {
-      setCreated(await api<{ clientId: string; accessKey: string }>(`/api/t/${encodeURIComponent(tenantId)}/clients`, { body }));
+      try {
+        setCreated(await api<{ clientId: string; accessKey: string }>(`/api/t/${encodeURIComponent(tenantId)}/clients`, { body }));
+      } catch (err) {
+        const msg = relatedOriginsError(err, t.clientForm);
+        if (!msg) throw err;
+        setErrors({ ...e, relatedOrigins: msg });
+        return false;
+      }
     });
   };
 
