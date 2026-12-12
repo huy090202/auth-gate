@@ -603,7 +603,7 @@ save the recovery codes. While SES is in its sandbox a stranger's address cannot
 verification mail; yours can if it is verified in SES. Create the organisation for Infinity, then
 register **one** client in it for all of Infinity's hubs: its `rpId` is Infinity's parent domain and
 its `origins` list each hub's subdomain. Invite the successor by email so the organisation does not
-depend on one person. The integration guide is
+depend on one person. The integrator's sites outside the `rpId` go in "Related origins" (`relatedOrigins`); the client page then shows the file to host at `https://<rpId>/.well-known/webauthn`. The integration guide is
 [One client for many apps](../reference/api.md#one-client-for-many-apps).
 
 ## The seven checks (done condition)
