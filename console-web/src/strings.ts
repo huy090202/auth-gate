@@ -329,7 +329,7 @@ const enStrings = {
     relatedOrigins: 'Related origins (optional)',
     relatedOriginsHint: 'Sites outside the relying party id that may use its passkeys. Each one must also be listed in https://<rpId>/.well-known/webauthn.',
     relatedReasons: {
-      not_https_origin: 'Each line must be https://host or https://host:port, with no path, not even a trailing /.',
+      not_https_origin: 'Each line must be https://host or https://host:port with a plain host name, no path, not even a trailing /.',
       under_rp_id: 'This site is under the relying party id. Put it in Allowed origins instead.',
       no_registrable_domain: 'Use a site with its own domain, not an IP address or a shared suffix such as pages.dev.',
       duplicate_origin: 'Each site may appear once, and not also in Allowed origins.',
@@ -473,6 +473,7 @@ const enStrings = {
       name: 'Name',
       rpId: 'Relying party id',
       origins: 'Allowed origins',
+      relatedOrigins: 'Related origins',
       fields: 'Changed fields',
       pinPolicy: 'PIN policy',
       tokenTtlSec: 'Token lifetime (seconds)',
@@ -1014,7 +1015,7 @@ export const vi: Strings = {
     relatedOrigins: 'Origin liên kết (không bắt buộc)',
     relatedOriginsHint: 'Các site nằm ngoài relying party id được phép dùng passkey của nó. Mỗi site cũng phải có trong https://<rpId>/.well-known/webauthn.',
     relatedReasons: {
-      not_https_origin: 'Mỗi dòng phải là https://host hoặc https://host:port, không có đường dẫn, kể cả dấu / ở cuối.',
+      not_https_origin: 'Mỗi dòng phải là https://host hoặc https://host:port với tên máy chủ thông thường, không có đường dẫn, kể cả dấu / ở cuối.',
       under_rp_id: 'Site này nằm dưới relying party id. Hãy đưa nó vào Origin được phép.',
       no_registrable_domain: 'Hãy dùng site có tên miền riêng, không phải địa chỉ IP hay hậu tố dùng chung như pages.dev.',
       duplicate_origin: 'Mỗi site chỉ xuất hiện một lần, và không được trùng với Origin được phép.',
@@ -1158,6 +1159,7 @@ export const vi: Strings = {
       name: 'Tên',
       rpId: 'Mã relying party',
       origins: 'Origin được phép',
+      relatedOrigins: 'Origin liên kết',
       fields: 'Trường đã đổi',
       pinPolicy: 'Chính sách PIN',
       tokenTtlSec: 'Thời hạn token (giây)',

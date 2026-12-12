@@ -28,7 +28,8 @@ function Value({ k, v, t }: { k: string; v: string; t: Strings }) {
     case 'role': return <>{labelOf(t.common.role, v)}</>;
     case 'name': return <>{v}</>;
     case 'fields': return list(v.split(',').map((f) => labelOf(t.audit.detailKeys, f)));
-    case 'origins': return list(v.split(',').filter(Boolean), true);
+    case 'origins':
+    case 'relatedOrigins': return list(v.split(',').filter(Boolean), true);
     case 'pinPolicy':
     case 'rateLimit': {
       const pairs = parsePairs(v);
