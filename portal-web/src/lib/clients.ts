@@ -1,10 +1,10 @@
 import { api } from './api';
 
-export { RANGES, parseWhole, splitOrigins, validSubject } from '@authgate/web-kit/clients';
+export { RANGES, parseWhole, sameOrigins, splitOrigins, validSubject, wellKnownFile, wellKnownUrl } from '@authgate/web-kit/clients';
 
 export type ClientSummary = { clientId: string; name: string; rpId: string; createdAt: string; disabledAt?: string };
 export type ClientView = {
-  clientId: string; name: string; rpId: string; origins: string[];
+  clientId: string; name: string; rpId: string; origins: string[]; relatedOrigins: string[];
   pinPolicy: { length: number; maxAttempts: number; lockoutSec: number };
   tokenTtlSec: number;
   createdAt: string; disabledAt?: string;
