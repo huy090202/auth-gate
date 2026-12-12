@@ -99,6 +99,34 @@ A client of another tenant, of an operator, a deleted one and an unknown id all 
 `409 tenant_suspended` at once (except a write already in flight when the suspension lands: a portal write reads the counters, then writes; only a create is atomic with them), and its clients' keys stop working within 30 seconds (each
 instance caches the tenant's state that long); an operator's clients never read it.
 
+### Client fields
+
+Create and PATCH also take `pinPolicy`, `tokenTtlSec` and, on PATCH only, `rateLimit` (the Portal routes refuse it). These are the fields with rules of their own for origins. A field left out of a PATCH stays as it is.
+
+| Field | Rules |
+| --- | --- |
+| `name` | The client's display name. |
+| `rpId` | The domain a passkey is bound to. Set at create; it cannot change. |
+| `origins` | Each one is the `rpId` or under it. |
+| `relatedOrigins` | Optional. Origins on other domains whose passkey answers are accepted ([how](#one-client-for-many-apps)). `https://host[:port]` only, none under the `rpId`, at most 20 entries and 5 labels. Absent on PATCH leaves it unchanged; `[]` clears it. Every client view returns it, sorted, and `[]` when empty. |
+
+A refused `relatedOrigins` answers `400` with the field and a reason:
+
+```json
+{"error":"invalid_client","field":"relatedOrigins","reason":"not_https_origin"}
+```
+
+Every other `invalid_client` stays `{"error":"invalid_client"}`. The reasons:
+
+| Reason | Meaning |
+| --- | --- |
+| `not_https_origin` | Not `https://host[:port]`. A path, query, fragment, user info or a trailing `/` is refused, and so is `http`, even for `localhost`. |
+| `under_rp_id` | The origin is the `rpId` or under it. It belongs in `origins`. |
+| `no_registrable_domain` | The host is an IP address, or a public suffix such as `pages.dev`. |
+| `duplicate_origin` | Listed twice, or also in `origins`. The scheme and host are compared in lower case. |
+| `too_many_labels` | More than 5 distinct labels (see below). |
+| `too_many_related_origins` | More than 20 entries. |
+
 ### Deleting clients
 
 A delete is soft, so the factors (PINs and passkeys) of a deleted client stay in the table until
@@ -192,34 +220,6 @@ recovery code). The token is an ES256 JWT.
 3. Check `purpose` equals the action you are about to allow. A token issued for
    `transfer` does not authorise `change-email`. `sub` is your `subjectId`, `amr` is
    `["pin"]`, `["webauthn"]` or `["recovery_code"]`, and `jti` is the challenge id.
-
-### Client fields
-
-Create and PATCH take these fields. A field left out of a PATCH stays as it is.
-
-| Field | Rules |
-| --- | --- |
-| `name` | The client's display name. |
-| `rpId` | The domain a passkey is bound to. Set at create; it cannot change. |
-| `origins` | Each one is the `rpId` or under it. |
-| `relatedOrigins` | Optional. Origins on other domains whose passkey answers are accepted ([how](#one-client-for-many-apps)). `https://host[:port]` only, none under the `rpId`, at most 20 entries and 5 labels. Absent on PATCH leaves it unchanged; `[]` clears it. Every client view returns it, sorted, and `[]` when empty. |
-
-A refused `relatedOrigins` answers `400` with the field and a reason:
-
-```json
-{"error":"invalid_client","field":"relatedOrigins","reason":"not_https_origin"}
-```
-
-Every other `invalid_client` stays `{"error":"invalid_client"}`. The reasons:
-
-| Reason | Meaning |
-| --- | --- |
-| `not_https_origin` | Not `https://host[:port]`. A path, query, fragment, user info or a trailing `/` is refused, and so is `http`, even for `localhost`. |
-| `under_rp_id` | The origin is the `rpId` or under it. It belongs in `origins`. |
-| `no_registrable_domain` | The host is an IP address, or a public suffix such as `pages.dev`. |
-| `duplicate_origin` | Listed twice, or also in `origins`. The scheme and host are compared in lower case. |
-| `too_many_labels` | More than 5 distinct labels (see below). |
-| `too_many_related_origins` | More than 20 entries. |
 
 Tokens last `tokenTtlSec` (client default 300, max 900). KMS signs them, not a key in
 SSM ([memo](../memo/kms-signs-not-ssm.md)).
