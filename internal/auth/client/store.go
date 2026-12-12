@@ -164,6 +164,9 @@ func (s *dynamoStore) CreateClient(ctx context.Context, c Client) error {
 	item["name"] = str(c.Name)
 	item["rpId"] = str(c.RPID)
 	item["origins"] = &types.AttributeValueMemberSS{Value: c.Origins}
+	if len(c.RelatedOrigins) > 0 {
+		item["relatedOrigins"] = &types.AttributeValueMemberSS{Value: c.RelatedOrigins}
+	}
 	item["pinLength"] = num(c.PinPolicy.Length)
 	item["pinMaxAttempts"] = num(c.PinPolicy.MaxAttempts)
 	item["pinLockoutSec"] = num(c.PinPolicy.LockoutSec)
@@ -404,11 +407,12 @@ func (s *dynamoStore) GetClient(ctx context.Context, id string) (Client, error) 
 		return Client{}, fmt.Errorf("client %s: %w", id, err)
 	}
 	return Client{
-		ID:      id,
-		Owner:   getS(it, "owner"),
-		Name:    getS(it, "name"),
-		RPID:    getS(it, "rpId"),
-		Origins: getSS(it, "origins"),
+		ID:             id,
+		Owner:          getS(it, "owner"),
+		Name:           getS(it, "name"),
+		RPID:           getS(it, "rpId"),
+		Origins:        getSS(it, "origins"),
+		RelatedOrigins: getSS(it, "relatedOrigins"),
 		PinPolicy: PinPolicy{
 			Length:      getN(it, "pinLength"),
 			MaxAttempts: getN(it, "pinMaxAttempts"),
@@ -438,7 +442,7 @@ func rateLimitOf(it map[string]types.AttributeValue) ratelimit.Settings {
 }
 
 func (s *dynamoStore) UpdateClient(ctx context.Context, c Client, p Patch) error {
-	var sets []string
+	var sets, removes []string
 	names := map[string]string{}
 	vals := map[string]types.AttributeValue{}
 	if p.Name != nil {
@@ -449,6 +453,12 @@ func (s *dynamoStore) UpdateClient(ctx context.Context, c Client, p Patch) error
 	if p.Origins != nil {
 		sets = append(sets, "origins = :o")
 		vals[":o"] = &types.AttributeValueMemberSS{Value: p.Origins}
+	}
+	if len(p.RelatedOrigins) > 0 {
+		sets = append(sets, "relatedOrigins = :ro")
+		vals[":ro"] = &types.AttributeValueMemberSS{Value: p.RelatedOrigins}
+	} else if p.RelatedOrigins != nil {
+		removes = append(removes, "relatedOrigins") // DynamoDB has no empty set
 	}
 	if pp := p.PinPolicy; pp != nil {
 		sets = append(sets, "pinLength = :pl", "pinMaxAttempts = :pm", "pinLockoutSec = :pk")
@@ -463,10 +473,17 @@ func (s *dynamoStore) UpdateClient(ctx context.Context, c Client, p Patch) error
 		vals[":rb"] = num(r.Burst)
 		vals[":rp"] = &types.AttributeValueMemberN{Value: strconv.FormatFloat(r.PerSecond, 'g', -1, 64)}
 	}
-	if len(sets) == 0 {
+	if len(sets) == 0 && len(removes) == 0 {
 		return fmt.Errorf("%w: nothing to update", ErrInvalid)
 	}
-	expr := "SET " + strings.Join(sets, ", ")
+	var parts []string
+	if len(sets) > 0 {
+		parts = append(parts, "SET "+strings.Join(sets, ", "))
+	}
+	if len(removes) > 0 {
+		parts = append(parts, "REMOVE "+strings.Join(removes, ", "))
+	}
+	expr := strings.Join(parts, " ")
 	if p.Name == nil {
 		return s.update(ctx, c.ID, expr, nil, vals, "update client")
 	}
@@ -627,6 +644,9 @@ func (s *dynamoStore) ClearRetiredKeys(ctx context.Context, id string, hashes []
 
 // update runs a conditional UpdateItem on a client item.
 func (s *dynamoStore) update(ctx context.Context, id, expr string, names map[string]string, vals map[string]types.AttributeValue, what string) error {
+	if len(vals) == 0 {
+		vals = nil // a REMOVE-only expression has no values, and an empty map is refused
+	}
 	_, err := s.c.UpdateItem(ctx, &dynamodb.UpdateItemInput{
 		TableName:                 aws.String(s.table),
 		Key:                       clientKey(id),

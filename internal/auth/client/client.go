@@ -114,15 +114,17 @@ type Summary struct {
 // rpId is absent on purpose: existing passkeys are bound to it. A zero field
 // of PinPolicy keeps the stored value.
 type Patch struct {
-	Name        *string
-	Origins     []string // nil = unchanged
-	PinPolicy   *PinPolicy
-	TokenTTLSec *int
-	RateLimit   *ratelimit.Settings
+	Name    *string
+	Origins []string // nil = unchanged
+	// RelatedOrigins: nil = unchanged, non-nil empty = clear.
+	RelatedOrigins []string
+	PinPolicy      *PinPolicy
+	TokenTTLSec    *int
+	RateLimit      *ratelimit.Settings
 }
 
 func (p Patch) empty() bool {
-	return p.Name == nil && p.Origins == nil && p.PinPolicy == nil && p.TokenTTLSec == nil && p.RateLimit == nil
+	return p.Name == nil && p.Origins == nil && p.RelatedOrigins == nil && p.PinPolicy == nil && p.TokenTTLSec == nil && p.RateLimit == nil
 }
 
 // Validate checks the patch and returns an error wrapping ErrInvalid.
@@ -255,16 +257,17 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Client, string, e
 	}
 	raw, hash := NewAccessKey()
 	c := Client{
-		ID:          id.New(),
-		Owner:       in.Owner,
-		Name:        in.Name,
-		RPID:        in.RPID,
-		Origins:     in.Origins,
-		PinPolicy:   DefaultPinPolicy(),
-		TokenTTLSec: defaultTokenTTLSec,
-		RateLimit:   DefaultRateLimit(),
-		CreatedAt:   s.now().UTC().Truncate(time.Second),
-		KeyHashes:   []string{hash},
+		ID:             id.New(),
+		Owner:          in.Owner,
+		Name:           in.Name,
+		RPID:           in.RPID,
+		Origins:        in.Origins,
+		RelatedOrigins: in.RelatedOrigins,
+		PinPolicy:      DefaultPinPolicy(),
+		TokenTTLSec:    defaultTokenTTLSec,
+		RateLimit:      DefaultRateLimit(),
+		CreatedAt:      s.now().UTC().Truncate(time.Second),
+		KeyHashes:      []string{hash},
 	}
 	if in.PinPolicy != nil {
 		p, d := *in.PinPolicy, DefaultPinPolicy()
@@ -591,12 +594,15 @@ func (s *Service) Update(ctx context.Context, id string, p Patch) (Client, error
 	if err := p.Validate(); err != nil {
 		return Client{}, err
 	}
-	merged := CreateInput{Name: c.Name, RPID: c.RPID, Origins: c.Origins, PinPolicy: &c.PinPolicy, TokenTTLSec: &c.TokenTTLSec}
+	merged := CreateInput{Name: c.Name, RPID: c.RPID, Origins: c.Origins, RelatedOrigins: c.RelatedOrigins, PinPolicy: &c.PinPolicy, TokenTTLSec: &c.TokenTTLSec}
 	if p.Name != nil {
 		merged.Name = *p.Name
 	}
 	if p.Origins != nil {
 		merged.Origins = p.Origins
+	}
+	if p.RelatedOrigins != nil {
+		merged.RelatedOrigins = p.RelatedOrigins
 	}
 	if p.TokenTTLSec != nil {
 		merged.TokenTTLSec = p.TokenTTLSec

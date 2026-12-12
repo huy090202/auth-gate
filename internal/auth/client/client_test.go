@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -1121,5 +1122,102 @@ func TestRelatedOriginsValidate(t *testing.T) {
 				t.Fatalf("error %v does not wrap ErrInvalid", err)
 			}
 		})
+	}
+}
+
+// Why: DynamoDB has no empty set, so "none" must be an absent attribute both ways.
+func TestRelatedOriginsStore(t *testing.T) {
+	svc, db, table := newSvc(t)
+	ctx := context.Background()
+	cl, _, err := svc.Create(ctx, client.CreateInput{
+		Name: "shop", RPID: "example.com", Origins: []string{"https://app.example.com"},
+		RelatedOrigins: []string{"https://hub.infi360.vn", "https://ja-hub-demo.pages.dev"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasKey := func(id string) bool {
+		_, ok := rawItem(t, db, table, "C#"+id)["relatedOrigins"]
+		return ok
+	}
+	t.Run("round-trips", func(t *testing.T) {
+		got, err := svc.Get(ctx, cl.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := append([]string(nil), got.RelatedOrigins...)
+		sort.Strings(s)
+		if want := []string{"https://hub.infi360.vn", "https://ja-hub-demo.pages.dev"}; !reflect.DeepEqual(s, want) {
+			t.Fatalf("got %v, want %v", s, want)
+		}
+	})
+	t.Run("patch replaces", func(t *testing.T) {
+		want := []string{"https://hub.infi360.vn"}
+		got, err := svc.Update(ctx, cl.ID, client.Patch{RelatedOrigins: want})
+		if err != nil || !reflect.DeepEqual(got.RelatedOrigins, want) {
+			t.Fatalf("update: %v %v", got.RelatedOrigins, err)
+		}
+		again, err := svc.Get(ctx, cl.ID)
+		if err != nil || !reflect.DeepEqual(again.RelatedOrigins, want) {
+			t.Fatalf("stored: %v %v", again.RelatedOrigins, err)
+		}
+	})
+	t.Run("patch [] removes", func(t *testing.T) {
+		got, err := svc.Update(ctx, cl.ID, client.Patch{RelatedOrigins: []string{}})
+		if err != nil || len(got.RelatedOrigins) != 0 {
+			t.Fatalf("update: %v %v", got.RelatedOrigins, err)
+		}
+		if hasKey(cl.ID) {
+			t.Fatal("relatedOrigins still stored after patch []")
+		}
+	})
+	t.Run("absent attribute", func(t *testing.T) {
+		plain, _ := mustCreate(t, svc)
+		got, err := svc.Get(ctx, plain.ID)
+		if err != nil || len(got.RelatedOrigins) != 0 {
+			t.Fatalf("get: %v %v", got.RelatedOrigins, err)
+		}
+		name := "x"
+		if _, err := svc.Update(ctx, plain.ID, client.Patch{Name: &name}); err != nil {
+			t.Fatal(err)
+		}
+		if hasKey(plain.ID) {
+			t.Fatal("a name patch wrote relatedOrigins")
+		}
+	})
+}
+
+// Why: an update is validated as a whole; changing origins must neither drop nor bypass the related ones.
+func TestPatchOriginsKeepsAndRechecksRelatedOrigins(t *testing.T) {
+	svc, _, _ := newSvc(t)
+	ctx := context.Background()
+	related := []string{"https://hub.other.vn"}
+	cl, _, err := svc.Create(ctx, client.CreateInput{
+		Name: "shop", RPID: "example.com", Origins: []string{"https://app.example.com"}, RelatedOrigins: related,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.Update(ctx, cl.ID, client.Patch{Origins: []string{"https://b.example.com"}})
+	if err != nil || !reflect.DeepEqual(got.RelatedOrigins, related) {
+		t.Fatalf("origins patch: %v %v", got.RelatedOrigins, err)
+	}
+	_, err = svc.Update(ctx, cl.ID, client.Patch{RelatedOrigins: []string{"https://x.example.com"}})
+	var fe *client.FieldError
+	if !errors.As(err, &fe) || fe.Reason != "under_rp_id" {
+		t.Fatalf("update = %v, want under_rp_id", err)
+	}
+	after, err := svc.Get(ctx, cl.ID)
+	if err != nil || !reflect.DeepEqual(after.RelatedOrigins, related) {
+		t.Fatalf("stored changed: %v %v", after.RelatedOrigins, err)
+	}
+}
+
+// Why: a patch carrying only relatedOrigins is a real edit, not "nothing to update".
+func TestPatchOnlyRelatedOriginsIsNotEmpty(t *testing.T) {
+	svc, _, _ := newSvc(t)
+	cl, _ := mustCreate(t, svc)
+	if _, err := svc.Update(context.Background(), cl.ID, client.Patch{RelatedOrigins: []string{}}); err != nil {
+		t.Fatalf("update: %v", err)
 	}
 }
