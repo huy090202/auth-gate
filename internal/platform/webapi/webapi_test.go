@@ -51,3 +51,18 @@ func TestAuthGateErrorPassesFieldAndReason(t *testing.T) {
 		t.Fatalf("an unlisted field was passed on: %s", body)
 	}
 }
+
+// Why: field and reason belong to invalid_client only; another AuthGate error must not widen what reaches the browser.
+func TestAuthGateErrorKeepsFieldAndReasonForInvalidClient(t *testing.T) {
+	err := AuthGateError(&authgate.Error{Status: 400, Code: "invalid_pin",
+		Extra: map[string]any{"field": "relatedOrigins", "reason": "too_many_labels", "attemptsRemaining": 2}})
+	w := httptest.NewRecorder()
+	WriteErr(w, err)
+	body := w.Body.String()
+	if strings.Contains(body, "field") || strings.Contains(body, "reason") {
+		t.Fatalf("field or reason passed for another code: %s", body)
+	}
+	if !strings.Contains(body, `"attemptsRemaining":2`) {
+		t.Fatalf("attemptsRemaining lost: %s", body)
+	}
+}

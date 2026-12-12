@@ -83,7 +83,10 @@ func DecodeBody(r *http.Request, dst any) error {
 
 // authGateExtra is what of an AuthGate error body reaches the browser. Anything else
 // AuthGate adds stays here, so a new field there is never published by accident.
-var authGateExtra = []string{"attemptsRemaining", "lockedUntil", "retryAfter", "field", "reason"}
+var authGateExtra = []string{"attemptsRemaining", "lockedUntil", "retryAfter"}
+
+// authGateClientExtra is what an invalid_client body adds: which client field was refused and why.
+var authGateClientExtra = []string{"field", "reason"}
 
 // AuthGateError turns a failed AuthGate call into the apps' answer. AuthGate
 // being down or misconfigured is 502 and the cause stays in the log; its own
@@ -100,7 +103,11 @@ func AuthGateError(err error) error {
 			return &Error{Status: http.StatusConflict, Code: "factor_not_enrolled"}
 		}
 		var extra map[string]any
-		for _, k := range authGateExtra {
+		keys := authGateExtra
+		if ae.Code == "invalid_client" {
+			keys = append(append([]string{}, keys...), authGateClientExtra...)
+		}
+		for _, k := range keys {
 			if v, ok := ae.Extra[k]; ok {
 				if extra == nil {
 					extra = map[string]any{}
