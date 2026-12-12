@@ -101,7 +101,7 @@ instance caches the tenant's state that long); an operator's clients never read 
 
 ### Client fields
 
-Create and PATCH also take `pinPolicy`, `tokenTtlSec` and, on PATCH only, `rateLimit` (the Portal routes refuse it). These are the fields with rules of their own for origins. A field left out of a PATCH stays as it is.
+Create and PATCH also take `pinPolicy`, `tokenTtlSec` and, on PATCH only, `rateLimit` (the Portal routes refuse it). The table below lists the fields with rules of their own. A field left out of a PATCH stays as it is.
 
 | Field | Rules |
 | --- | --- |
@@ -120,7 +120,7 @@ Every other `invalid_client` stays `{"error":"invalid_client"}`. The reasons:
 
 | Reason | Meaning |
 | --- | --- |
-| `not_https_origin` | Not `https://host[:port]`. A path, query, fragment, user info or a trailing `/` is refused, and so is `http`, even for `localhost`. |
+| `not_https_origin` | Not `https://host[:port]`. A path, query, fragment, user info or a trailing `/` is refused, and so is `http`, even for `localhost`. The host must be a plain ASCII host name (punycode for international names), no wildcard. |
 | `under_rp_id` | The origin is the `rpId` or under it. It belongs in `origins`. |
 | `no_registrable_domain` | The host is an IP address, or a public suffix such as `pages.dev`. |
 | `duplicate_origin` | Listed twice, or also in `origins`. The scheme and host are compared in lower case. |
