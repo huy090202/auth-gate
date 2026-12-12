@@ -24,7 +24,7 @@ export function failureLabel(code: string, t: Strings): string {
   return labelOf(t.audit.failures, code);
 }
 
-const ORDER = ['name', 'rpId', 'origins', 'fields', 'revoked'];
+const ORDER = ['name', 'rpId', 'origins', 'relatedOrigins', 'fields', 'revoked'];
 
 /** Detail keys in a reading order: the ones we know first, the rest alphabetically. */
 export function detailKeys(detail: Record<string, string> | undefined): string[] {

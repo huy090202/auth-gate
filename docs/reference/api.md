@@ -53,7 +53,7 @@ All under `/api/clients`, with `x-internal-access-key: <admin key>`.
 | `POST /api/clients` | Create a client; the key is returned once. |
 | `GET /api/clients` | List clients, paged with `?cursor=`. Summaries only, no key material. With `?owner=<tenantId>` it lists only that tenant's clients, from the owner index, with the same summaries and cursor; a malformed id answers `400 invalid_owner`. |
 | `GET /api/clients/{id}` | One client. |
-| `PATCH /api/clients/{id}` | Change `name`, `origins`, `pinPolicy`, `tokenTtlSec` or `rateLimit`. `rpId` cannot change: existing passkeys are bound to it. |
+| `PATCH /api/clients/{id}` | Change `name`, `origins`, `relatedOrigins`, `pinPolicy`, `tokenTtlSec` or `rateLimit`. `rpId` cannot change: existing passkeys are bound to it. |
 | `POST /api/clients/{id}/disable` | Disable the client. |
 | `POST /api/clients/{id}/enable` | Enable the client again. |
 | `POST /api/clients/{id}/keys` | Rotate the key; the old one lives 24 hours. A rotate that loses a race with another answers `409 rotate_conflict` and issues nothing. |
@@ -87,7 +87,7 @@ mirror the admin ones on the tenant's own clients:
 | `POST /api/portal/clients` | Create a client owned by the tenant; the key is returned once. The rate limit is forced to burst 20, 10 per second, whatever the body says. `409 quota_exceeded` at the quota. |
 | `GET /api/portal/clients` | List the tenant's clients, paged with `?cursor=`. |
 | `GET /api/portal/clients/{id}` | One client. |
-| `PATCH /api/portal/clients/{id}` | Change `name`, `origins`, `pinPolicy` or `tokenTtlSec`. `rateLimit` answers `400 invalid_client`. |
+| `PATCH /api/portal/clients/{id}` | Change `name`, `origins`, `relatedOrigins`, `pinPolicy` or `tokenTtlSec`. `rateLimit` answers `400 invalid_client`. |
 | `POST /api/portal/clients/{id}/disable`, `.../enable` | Disable or enable. Enable answers `409 disabled_by_operator` for a client an operator disabled. |
 | `POST /api/portal/clients/{id}/keys` | Rotate the key. |
 | `DELETE /api/portal/clients/{id}/keys/previous` | End every previous key's grace now. |
@@ -98,6 +98,34 @@ A client of another tenant, of an operator, a deleted one and an unknown id all 
 `404 client_not_found`. While the tenant is suspended every write answers
 `409 tenant_suspended` at once (except a write already in flight when the suspension lands: a portal write reads the counters, then writes; only a create is atomic with them), and its clients' keys stop working within 30 seconds (each
 instance caches the tenant's state that long); an operator's clients never read it.
+
+### Client fields
+
+Create and PATCH also take `pinPolicy`, `tokenTtlSec` and, on PATCH only, `rateLimit` (the Portal routes refuse it). The table below lists the fields with rules of their own. A field left out of a PATCH stays as it is.
+
+| Field | Rules |
+| --- | --- |
+| `name` | The client's display name. |
+| `rpId` | The domain a passkey is bound to. Set at create; it cannot change. |
+| `origins` | Each one is the `rpId` or under it. |
+| `relatedOrigins` | Optional. Origins on other domains whose passkey answers are accepted ([how](#one-client-for-many-apps)). `https://host[:port]` only, none under the `rpId`, at most 20 entries and 5 labels. Absent on PATCH leaves it unchanged; `[]` clears it. Every client view returns it, sorted, and `[]` when empty. |
+
+A refused `relatedOrigins` answers `400` with the field and a reason:
+
+```json
+{"error":"invalid_client","field":"relatedOrigins","reason":"not_https_origin"}
+```
+
+Every other `invalid_client` stays `{"error":"invalid_client"}`. The reasons:
+
+| Reason | Meaning |
+| --- | --- |
+| `not_https_origin` | Not `https://host[:port]`. A path, query, fragment, user info or a trailing `/` is refused, and so is `http`, even for `localhost`. The host must be a plain ASCII host name (punycode for international names), no wildcard. |
+| `under_rp_id` | The origin is the `rpId` or under it. It belongs in `origins`. |
+| `no_registrable_domain` | The host is an IP address, or a public suffix such as `pages.dev`. |
+| `duplicate_origin` | Listed twice, or also in `origins`. The scheme and host are compared in lower case. |
+| `too_many_labels` | More than 5 distinct labels (see below). |
+| `too_many_related_origins` | More than 20 entries. |
 
 ### Deleting clients
 
@@ -198,14 +226,37 @@ SSM ([memo](../memo/kms-signs-not-ssm.md)).
 
 ## One client for many apps
 
-A system that has several apps, or hubs, on subdomains of one parent domain, such as Infinity, uses
-one AuthGate client for all of them, so that one passkey works in every hub. This is guidance for the
-integrator, not a feature: AuthGate needs no change for it.
+A system that has several apps, or hubs, uses one AuthGate client for all of them, so that one
+passkey works in every hub. A passkey is bound to the `rpId`, so one enrolment serves every hub. The
+`rpId` cannot change later: existing passkeys are bound to it.
 
-- **One client.** Register one client, in the Portal's organisation of the system. Its `rpId` is
-  the parent domain, and its `origins` list each hub's subdomain. A passkey is bound to the `rpId`,
-  so one enrolment serves every hub. The `rpId` cannot change later: existing passkeys are bound to
-  it.
+- **Subdomains go in `origins`.** With `rpId` `example.com`, list `https://hub.example.com` and
+  `https://app.example.com`. Nothing else is needed.
+- **Other domains go in `relatedOrigins`.** A hub on `https://hub.example.net` or
+  `https://my-hub.pages.dev` is not under `example.com`. List it in `relatedOrigins` and the browser
+  may ask for a passkey of `example.com` there. AuthGate then accepts the answer, for registration
+  and for assertion. Why a separate field: [memo](../memo/related-origins.md).
+- **Host the file.** The browser reads `https://<rpId>/.well-known/webauthn` before it allows the
+  request. The Portal and the Console show the exact content on the client page, with a Copy button:
+
+  ```json
+  {"origins": ["https://hub.example.net", "https://my-hub.pages.dev"]}
+  ```
+
+  The file lives on the `rpId`'s own domain, which AuthGate does not serve. AuthGate never fetches
+  it, so it cannot tell whether the file is hosted or right. Serve it over HTTPS, with no redirect,
+  and with `Content-Type: application/json`. A missing file shows up as a failed passkey prompt on
+  that hub; the PIN still works.
+- **At most 5 labels.** Browsers read only 5 distinct labels from the file, and AuthGate refuses
+  more (`too_many_labels`). A label is the registrable domain without its public suffix, so
+  `hub.example.net` and `demo.hub.example.net` are one label, `example`. Each project on
+  `pages.dev` is its own label, because `pages.dev` is a public suffix: `my-hub.pages.dev` and
+  `other-hub.pages.dev` count as two. Origins under the `rpId` are not in the file and are not
+  counted.
+- **Browser support.** Chrome and Edge 128 and later, and Safari 18 and later. Firefox cannot use
+  related origins. Detect support in the browser with
+  `PublicKeyCredential.getClientCapabilities()` and its `relatedOrigins` entry, and fall back to the
+  PIN when it is not there.
 - **The sign-in flow.**
   1. The user enters an email.
   2. Your backend maps that email to a `subjectId`.

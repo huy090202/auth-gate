@@ -76,20 +76,22 @@ type Owner struct {
 // be returned to callers. RetiredKeys maps the hash of each replaced key to the
 // end of its grace; it is bookkeeping for revocation and is never returned either.
 type Client struct {
-	ID          string
-	Owner       string // "" for an operator's client, OwnerOf(tenantId) for a tenant's; never changes
-	Name        string
-	RPID        string
-	Origins     []string
-	PinPolicy   PinPolicy
-	TokenTTLSec int
-	RateLimit   ratelimit.Settings
-	CreatedAt   time.Time
-	KeyHashes   []string
-	RetiredKeys map[string]time.Time
-	DisabledAt  *time.Time
-	DisabledBy  string     // "operator" or "tenant" when disabled through a route that records it
-	DeletedAt   *time.Time // set by a soft delete; the Service treats such a client as not found
+	ID      string
+	Owner   string // "" for an operator's client, OwnerOf(tenantId) for a tenant's; never changes
+	Name    string
+	RPID    string
+	Origins []string
+	// RelatedOrigins are other sites' origins allowed to use this rpId's passkeys (WebAuthn Related Origin Requests).
+	RelatedOrigins []string
+	PinPolicy      PinPolicy
+	TokenTTLSec    int
+	RateLimit      ratelimit.Settings
+	CreatedAt      time.Time
+	KeyHashes      []string
+	RetiredKeys    map[string]time.Time
+	DisabledAt     *time.Time
+	DisabledBy     string     // "operator" or "tenant" when disabled through a route that records it
+	DeletedAt      *time.Time // set by a soft delete; the Service treats such a client as not found
 }
 
 // DisabledBy says who disabled a client; an operator's disable outranks a tenant's.
@@ -112,15 +114,17 @@ type Summary struct {
 // rpId is absent on purpose: existing passkeys are bound to it. A zero field
 // of PinPolicy keeps the stored value.
 type Patch struct {
-	Name        *string
-	Origins     []string // nil = unchanged
-	PinPolicy   *PinPolicy
-	TokenTTLSec *int
-	RateLimit   *ratelimit.Settings
+	Name    *string
+	Origins []string // nil = unchanged
+	// RelatedOrigins: nil = unchanged, non-nil empty = clear.
+	RelatedOrigins []string
+	PinPolicy      *PinPolicy
+	TokenTTLSec    *int
+	RateLimit      *ratelimit.Settings
 }
 
 func (p Patch) empty() bool {
-	return p.Name == nil && p.Origins == nil && p.PinPolicy == nil && p.TokenTTLSec == nil && p.RateLimit == nil
+	return p.Name == nil && p.Origins == nil && p.RelatedOrigins == nil && p.PinPolicy == nil && p.TokenTTLSec == nil && p.RateLimit == nil
 }
 
 // Validate checks the patch and returns an error wrapping ErrInvalid.
@@ -147,13 +151,14 @@ func (p Patch) Validate() error {
 
 // CreateInput is the admin request to register a client.
 type CreateInput struct {
-	Owner       string // "" for an operator's client, else OwnerOf(tenantId)
-	RateLimit   *ratelimit.Settings
-	Name        string
-	RPID        string
-	Origins     []string
-	PinPolicy   *PinPolicy
-	TokenTTLSec *int
+	Owner          string // "" for an operator's client, else OwnerOf(tenantId)
+	RateLimit      *ratelimit.Settings
+	Name           string
+	RPID           string
+	Origins        []string
+	RelatedOrigins []string
+	PinPolicy      *PinPolicy
+	TokenTTLSec    *int
 }
 
 // Validate checks the input and returns an error wrapping ErrInvalid.
@@ -197,6 +202,9 @@ func (in CreateInput) Validate() error {
 		if host != rp && !strings.HasSuffix(host, "."+rp) {
 			return bad("rpId %q is not a suffix of origin host %q", in.RPID, host)
 		}
+	}
+	if err := validateRelatedOrigins(rp, in.Origins, in.RelatedOrigins); err != nil {
+		return err
 	}
 	if p := in.PinPolicy; p != nil {
 		if p.Length != 0 && (p.Length < 4 || p.Length > 8) {
@@ -249,16 +257,17 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Client, string, e
 	}
 	raw, hash := NewAccessKey()
 	c := Client{
-		ID:          id.New(),
-		Owner:       in.Owner,
-		Name:        in.Name,
-		RPID:        in.RPID,
-		Origins:     in.Origins,
-		PinPolicy:   DefaultPinPolicy(),
-		TokenTTLSec: defaultTokenTTLSec,
-		RateLimit:   DefaultRateLimit(),
-		CreatedAt:   s.now().UTC().Truncate(time.Second),
-		KeyHashes:   []string{hash},
+		ID:             id.New(),
+		Owner:          in.Owner,
+		Name:           in.Name,
+		RPID:           in.RPID,
+		Origins:        in.Origins,
+		RelatedOrigins: in.RelatedOrigins,
+		PinPolicy:      DefaultPinPolicy(),
+		TokenTTLSec:    defaultTokenTTLSec,
+		RateLimit:      DefaultRateLimit(),
+		CreatedAt:      s.now().UTC().Truncate(time.Second),
+		KeyHashes:      []string{hash},
 	}
 	if in.PinPolicy != nil {
 		p, d := *in.PinPolicy, DefaultPinPolicy()
@@ -585,12 +594,15 @@ func (s *Service) Update(ctx context.Context, id string, p Patch) (Client, error
 	if err := p.Validate(); err != nil {
 		return Client{}, err
 	}
-	merged := CreateInput{Name: c.Name, RPID: c.RPID, Origins: c.Origins, PinPolicy: &c.PinPolicy, TokenTTLSec: &c.TokenTTLSec}
+	merged := CreateInput{Name: c.Name, RPID: c.RPID, Origins: c.Origins, RelatedOrigins: c.RelatedOrigins, PinPolicy: &c.PinPolicy, TokenTTLSec: &c.TokenTTLSec}
 	if p.Name != nil {
 		merged.Name = *p.Name
 	}
 	if p.Origins != nil {
 		merged.Origins = p.Origins
+	}
+	if p.RelatedOrigins != nil {
+		merged.RelatedOrigins = p.RelatedOrigins
 	}
 	if p.TokenTTLSec != nil {
 		merged.TokenTTLSec = p.TokenTTLSec

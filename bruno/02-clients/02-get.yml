@@ -26,6 +26,10 @@ runtime:
           expect(b.pinPolicy.maxAttempts).to.equal(3);
         });
 
+        test("relatedOrigins round-trips", function() {
+          expect(res.getBody().relatedOrigins).to.eql(["https://hub.example.net"]);
+        });
+
         test("carries the default rate limit", function() {
           expect(res.getBody().rateLimit).to.deep.equal({ burst: 100, perSecond: 50 });
         });

@@ -119,11 +119,13 @@ type pinPolicyBody struct {
 // AuthGate forces the rest. A workspace being deleted takes no new client.
 func (a *App) createClient(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		Name        string         `json:"name"`
-		RPID        string         `json:"rpId"`
-		Origins     []string       `json:"origins"`
-		PinPolicy   *pinPolicyBody `json:"pinPolicy"`
-		TokenTTLSec *int           `json:"tokenTtlSec"`
+		Name    string   `json:"name"`
+		RPID    string   `json:"rpId"`
+		Origins []string `json:"origins"`
+		// RelatedOrigins is passed on only when typed, so AuthGate's own default applies otherwise.
+		RelatedOrigins []string       `json:"relatedOrigins,omitempty"`
+		PinPolicy      *pinPolicyBody `json:"pinPolicy"`
+		TokenTTLSec    *int           `json:"tokenTtlSec"`
 	}
 	if err := webapi.DecodeBody(r, &in); err != nil {
 		return err
@@ -165,6 +167,9 @@ func (a *App) createClient(w http.ResponseWriter, r *http.Request) error {
 	setAuditDetail(ctx, "name", in.Name)
 	setAuditDetail(ctx, "rpId", in.RPID)
 	setAuditDetail(ctx, "origins", strings.Join(in.Origins, ","))
+	if len(in.RelatedOrigins) > 0 {
+		setAuditDetail(ctx, "relatedOrigins", strings.Join(in.RelatedOrigins, ","))
+	}
 	setAuditTarget(ctx, out.ClientID)
 	webapi.WriteRaw(w, http.StatusCreated, raw)
 	return nil
@@ -191,7 +196,7 @@ func (a *App) deleteOrphan(ctx context.Context, tenantID, clientID string) bool 
 	return true
 }
 
-// updateClient patches a client's name, origins, PIN policy and token lifetime.
+// updateClient patches a client's name, origins, related origins, PIN policy and token lifetime.
 // rateLimit and rpId are passed on as they came so AuthGate refuses them.
 func (a *App) updateClient(w http.ResponseWriter, r *http.Request) error {
 	cid, err := clientID(r)
@@ -199,12 +204,13 @@ func (a *App) updateClient(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var in struct {
-		Name        *string         `json:"name,omitempty"`
-		Origins     *[]string       `json:"origins,omitempty"` // a pointer, so [] is sent as [] and absent stays absent
-		PinPolicy   *pinPolicyBody  `json:"pinPolicy,omitempty"`
-		TokenTTLSec *int            `json:"tokenTtlSec,omitempty"`
-		RateLimit   json.RawMessage `json:"rateLimit,omitempty"`
-		RPID        json.RawMessage `json:"rpId,omitempty"`
+		Name           *string         `json:"name,omitempty"`
+		Origins        *[]string       `json:"origins,omitempty"`        // a pointer, so [] is sent as [] and absent stays absent
+		RelatedOrigins *[]string       `json:"relatedOrigins,omitempty"` // the same: [] clears, absent leaves it
+		PinPolicy      *pinPolicyBody  `json:"pinPolicy,omitempty"`
+		TokenTTLSec    *int            `json:"tokenTtlSec,omitempty"`
+		RateLimit      json.RawMessage `json:"rateLimit,omitempty"`
+		RPID           json.RawMessage `json:"rpId,omitempty"`
 	}
 	if err := webapi.DecodeBody(r, &in); err != nil {
 		return err
@@ -217,7 +223,7 @@ func (a *App) updateClient(w http.ResponseWriter, r *http.Request) error {
 	setAuditTarget(ctx, cid)
 	var fields []string
 	for k, set := range map[string]bool{
-		"name": in.Name != nil, "origins": in.Origins != nil, "pinPolicy": in.PinPolicy != nil, "tokenTtlSec": in.TokenTTLSec != nil,
+		"name": in.Name != nil, "origins": in.Origins != nil, "relatedOrigins": in.RelatedOrigins != nil, "pinPolicy": in.PinPolicy != nil, "tokenTtlSec": in.TokenTTLSec != nil,
 	} {
 		if set {
 			fields = append(fields, k)

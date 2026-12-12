@@ -510,3 +510,49 @@ func TestPatchWithEmptyOriginsIsForwardedAndAudited(t *testing.T) {
 	}
 	t.Fatal("no client-update entry")
 }
+
+// Why: the field must reach AuthGate as typed, [] must stay [], and the audit must name it.
+func TestRelatedOriginsPassThroughAndAudit(t *testing.T) {
+	e := newAuthEnv(t)
+	rt := withPortalAPI(e)
+	u, b := e.owner(t, "a@x.com", "203.0.113.1")
+	base := "/api/t/" + u.PersonalTenantID + "/clients"
+	cid := id.New()
+
+	rt.reset(200, `{"clientId":"`+cid+`","key":"k"}`)
+	want(t, b.do("POST", base, map[string]any{"name": "app", "rpId": "app.test", "origins": []string{"https://app.test"},
+		"relatedOrigins": []string{"https://hub.infi360.vn"}}), 201, "")
+	if calls := rt.seen(); len(calls) != 1 || !strings.Contains(calls[0].Body, `"relatedOrigins":["https://hub.infi360.vn"]`) {
+		t.Fatalf("create calls = %+v", calls)
+	}
+
+	rt.reset(200, "")
+	want(t, b.do("PATCH", base+"/"+cid, map[string]any{"relatedOrigins": []string{}}), 200, "")
+	if calls := rt.seen(); len(calls) != 1 || !strings.Contains(calls[0].Body, `"relatedOrigins":[]`) {
+		t.Fatalf("patch calls = %+v", calls)
+	}
+
+	got, _, err := e.a.Store.ListAudit(context.Background(), u.PersonalTenantID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created, updated bool
+	for _, x := range got {
+		switch x.Action {
+		case "client-create":
+			created = x.Detail["relatedOrigins"] == "https://hub.infi360.vn"
+		case "client-update":
+			updated = x.Detail["fields"] == "relatedOrigins"
+		}
+	}
+	if !created || !updated {
+		t.Fatalf("audit: create=%v update=%v", created, updated)
+	}
+
+	rt.reset(400, `{"error":"invalid_client","field":"relatedOrigins","reason":"under_rp_id"}`)
+	r := b.do("PATCH", base+"/"+cid, map[string]any{"relatedOrigins": []string{"https://x.app.test"}})
+	want(t, r, 400, "invalid_client")
+	if r.str("field") != "relatedOrigins" || r.str("reason") != "under_rp_id" {
+		t.Fatalf("refusal body = %s", r.Body)
+	}
+}

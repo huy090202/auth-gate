@@ -1,10 +1,11 @@
+import { relatedOriginsError, WellKnownPanel } from '@authgate/web-kit/client-form';
 import { Anchor, Button, Text, TextInput } from '@mantine/core';
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { portalTitle, useTitle } from '../brand';
 import { ApiError, api } from '../lib/api';
 import {
-  clientApi, isDisabled, lockedByOperator, parseWhole, splitOrigins, validSubject, type ClientView,
+  clientApi, isDisabled, lockedByOperator, parseWhole, sameOrigins, splitOrigins, validSubject, type ClientView,
 } from '../lib/clients';
 import { formatDate } from '../lib/format';
 import { fmt, useStrings } from '../lib/i18n';
@@ -117,9 +118,19 @@ function Detail({ tenantId, id }: { tenantId: string; id: string }) {
       body.pinPolicy = { length: parseWhole(form.pinLength), maxAttempts: parseWhole(form.pinMaxAttempts), lockoutSec: parseWhole(form.pinLockout) };
     }
     if (parseWhole(form.tokenTtl) !== client.tokenTtlSec) body.tokenTtlSec = parseWhole(form.tokenTtl);
+    const related = splitOrigins(form.relatedOrigins);
+    // An emptied field sends [], which removes them all.
+    if (!sameOrigins(related, client.relatedOrigins)) body.relatedOrigins = related;
     if (Object.keys(body).length === 0) return toast(t.clientDetail.nothingToSave, 'info');
     await settings.run(async () => {
-      await api(path, { method: 'PATCH', body });
+      try {
+        await api(path, { method: 'PATCH', body });
+      } catch (err) {
+        const msg = relatedOriginsError(err, t.clientForm);
+        if (!msg) throw err;
+        setErrors({ ...e, relatedOrigins: msg });
+        return false;
+      }
       await load(true);
     }, t.clientDetail.saved);
   };
@@ -150,6 +161,8 @@ function Detail({ tenantId, id }: { tenantId: string; id: string }) {
           </div>
           <Feedback error={settings.error} />
         </form>
+
+        <WellKnownPanel rpId={client.rpId} relatedOrigins={client.relatedOrigins} strings={t.clientForm} copy={t.shownOnce} />
 
         <section className="panel glass">
           <h2>{t.clientDetail.keysTitle}</h2>

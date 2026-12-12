@@ -4,6 +4,7 @@ package webauthn
 
 import (
 	"encoding/base64"
+	"slices"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -13,9 +14,10 @@ import (
 	"github.com/huy090202/auth-gate/internal/auth/factor"
 )
 
-// For builds the relying party for c; origin and rpId checks use the client's values.
+// For builds the relying party for c; origin and rpId checks use the client's
+// origins and related origins, and its rpId.
 func For(c client.Client) (*gowa.WebAuthn, error) {
-	return gowa.New(&gowa.Config{RPID: c.RPID, RPDisplayName: c.Name, RPOrigins: c.Origins})
+	return gowa.New(&gowa.Config{RPID: c.RPID, RPDisplayName: c.Name, RPOrigins: append(slices.Clone(c.Origins), c.RelatedOrigins...)})
 }
 
 // MaxIDLen is the longest stored id; longer ids could not be addressed later.

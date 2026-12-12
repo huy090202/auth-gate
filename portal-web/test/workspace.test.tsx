@@ -97,7 +97,7 @@ test('the audit cursor contains # and is URL-encoded', () => {
 });
 
 const view = (over: Partial<ClientView> = {}): ClientView => ({
-  clientId: CLIENT, name: 'Billing app', rpId: 'example.com', origins: ['https://example.com'],
+  clientId: CLIENT, name: 'Billing app', rpId: 'example.com', origins: ['https://example.com'], relatedOrigins: [],
   pinPolicy: { length: 6, maxAttempts: 5, lockoutSec: 900 }, tokenTtlSec: 300, createdAt: '2026-11-01T10:00:00Z', ...over,
 });
 

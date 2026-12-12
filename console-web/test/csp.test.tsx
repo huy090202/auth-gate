@@ -173,7 +173,7 @@ const routes: Record<string, unknown> = {
   '/api/me': master,
   '/api/clients': { clients: [{ clientId: ID, name: 'Shop', rpId: 'shop.example.com', createdAt: '2026-11-01T10:00:00Z' }] },
   [`/api/clients/${ID}`]: {
-    clientId: ID, name: 'Shop', rpId: 'shop.example.com', origins: ['https://shop.example.com'],
+    clientId: ID, name: 'Shop', rpId: 'shop.example.com', origins: ['https://shop.example.com'], relatedOrigins: [],
     pinPolicy: { length: 6, maxAttempts: 5, lockoutSec: 900 }, tokenTtlSec: 300, rateLimit: { burst: 100, perSecond: 50 },
     createdAt: '2026-11-01T10:00:00Z',
   },

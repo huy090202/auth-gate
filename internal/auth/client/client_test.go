@@ -3,7 +3,9 @@ package client_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -1064,5 +1066,162 @@ func TestUnknownDisabledByFailsClosed(t *testing.T) {
 	}
 	if got, err := svc.Get(ctx, cl.ID); err != nil || got.DisabledAt == nil {
 		t.Fatalf("client %+v %v", got, err)
+	}
+}
+
+// Why: every rule of spec §4 must refuse with its own reason, and Infinity's real list must pass.
+func TestRelatedOriginsValidate(t *testing.T) {
+	sub := func(n int, format string) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf(format, i+1)
+		}
+		return out
+	}
+	five := []string{"https://a.one.vn", "https://b.two.vn", "https://c.three.vn", "https://d.four.vn", "https://e.five.vn"}
+	tests := []struct {
+		name    string
+		related []string
+		want    string
+	}{
+		{"none", nil, ""},
+		{"infinity's four", []string{"https://hub.infi360.vn", "https://demo-01.hub.infi360.vn", "https://hub-app-c0k.pages.dev", "https://ja-hub-demo.pages.dev"}, ""},
+		{"with port", []string{"https://hub.infi360.vn:8443"}, ""},
+		{"http", []string{"http://hub.infi360.vn"}, "not_https_origin"},
+		{"trailing slash", []string{"https://hub.infi360.vn/"}, "not_https_origin"},
+		{"path", []string{"https://hub.infi360.vn/app"}, "not_https_origin"},
+		{"user info", []string{"https://u@hub.infi360.vn"}, "not_https_origin"},
+		{"http localhost", []string{"http://localhost:3000"}, "not_https_origin"},
+		{"wildcard", []string{"https://*.hub-app-c0k.pages.dev"}, "not_https_origin"},
+		{"IDN", []string{"https://bücher.de"}, "not_https_origin"},
+		{"empty port", []string{"https://hub.other.vn:"}, "not_https_origin"},
+		{"punycode", []string{"https://xn--bcher-kva.de"}, ""},
+		{"is the rpId", []string{"https://infinity365.vn"}, "under_rp_id"},
+		{"under the rpId", []string{"https://ceo-hn10.infinity365.vn"}, "under_rp_id"},
+		{"IP", []string{"https://203.0.113.7"}, "no_registrable_domain"},
+		{"public suffix", []string{"https://pages.dev"}, "no_registrable_domain"},
+		{"duplicate", []string{"https://hub.infi360.vn", "https://hub.infi360.vn"}, "duplicate_origin"},
+		{"duplicate by case", []string{"https://Hub.infi360.vn", "https://hub.infi360.vn"}, "duplicate_origin"},
+		{"5 labels", five, ""},
+		{"6 labels", append(append([]string{}, five...), "https://f.six.vn"), "too_many_labels"},
+		{"many subdomains, one label", sub(20, "https://s%d.infi360.vn"), ""},
+		{"21 entries", sub(21, "https://s%d.infi360.vn"), "too_many_related_origins"},
+		{"pages.dev projects are separate labels", sub(6, "https://p%d.pages.dev"), "too_many_labels"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := client.CreateInput{Name: "shop", RPID: "infinity365.vn", Origins: []string{"https://hae.infinity365.vn"}, RelatedOrigins: tt.related}
+			err := in.Validate()
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("Validate() = %v, want nil", err)
+				}
+				return
+			}
+			var fe *client.FieldError
+			if !errors.As(err, &fe) || fe.Field != "relatedOrigins" || fe.Reason != tt.want {
+				t.Fatalf("Validate() = %v, want relatedOrigins/%s", err, tt.want)
+			}
+			if !errors.Is(err, client.ErrInvalid) {
+				t.Fatalf("error %v does not wrap ErrInvalid", err)
+			}
+		})
+	}
+}
+
+// Why: DynamoDB has no empty set, so "none" must be an absent attribute both ways.
+func TestRelatedOriginsStore(t *testing.T) {
+	svc, db, table := newSvc(t)
+	ctx := context.Background()
+	cl, _, err := svc.Create(ctx, client.CreateInput{
+		Name: "shop", RPID: "example.com", Origins: []string{"https://app.example.com"},
+		RelatedOrigins: []string{"https://hub.infi360.vn", "https://ja-hub-demo.pages.dev"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasKey := func(id string) bool {
+		_, ok := rawItem(t, db, table, "C#"+id)["relatedOrigins"]
+		return ok
+	}
+	t.Run("round-trips", func(t *testing.T) {
+		got, err := svc.Get(ctx, cl.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := append([]string(nil), got.RelatedOrigins...)
+		sort.Strings(s)
+		if want := []string{"https://hub.infi360.vn", "https://ja-hub-demo.pages.dev"}; !reflect.DeepEqual(s, want) {
+			t.Fatalf("got %v, want %v", s, want)
+		}
+	})
+	t.Run("patch replaces", func(t *testing.T) {
+		want := []string{"https://hub.infi360.vn"}
+		got, err := svc.Update(ctx, cl.ID, client.Patch{RelatedOrigins: want})
+		if err != nil || !reflect.DeepEqual(got.RelatedOrigins, want) {
+			t.Fatalf("update: %v %v", got.RelatedOrigins, err)
+		}
+		again, err := svc.Get(ctx, cl.ID)
+		if err != nil || !reflect.DeepEqual(again.RelatedOrigins, want) {
+			t.Fatalf("stored: %v %v", again.RelatedOrigins, err)
+		}
+	})
+	t.Run("patch [] removes", func(t *testing.T) {
+		got, err := svc.Update(ctx, cl.ID, client.Patch{RelatedOrigins: []string{}})
+		if err != nil || len(got.RelatedOrigins) != 0 {
+			t.Fatalf("update: %v %v", got.RelatedOrigins, err)
+		}
+		if hasKey(cl.ID) {
+			t.Fatal("relatedOrigins still stored after patch []")
+		}
+	})
+	t.Run("absent attribute", func(t *testing.T) {
+		plain, _ := mustCreate(t, svc)
+		got, err := svc.Get(ctx, plain.ID)
+		if err != nil || len(got.RelatedOrigins) != 0 {
+			t.Fatalf("get: %v %v", got.RelatedOrigins, err)
+		}
+		name := "x"
+		if _, err := svc.Update(ctx, plain.ID, client.Patch{Name: &name}); err != nil {
+			t.Fatal(err)
+		}
+		if hasKey(plain.ID) {
+			t.Fatal("a name patch wrote relatedOrigins")
+		}
+	})
+}
+
+// Why: an update is validated as a whole; changing origins must neither drop nor bypass the related ones.
+func TestPatchOriginsKeepsAndRechecksRelatedOrigins(t *testing.T) {
+	svc, _, _ := newSvc(t)
+	ctx := context.Background()
+	related := []string{"https://hub.other.vn"}
+	cl, _, err := svc.Create(ctx, client.CreateInput{
+		Name: "shop", RPID: "example.com", Origins: []string{"https://app.example.com"}, RelatedOrigins: related,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.Update(ctx, cl.ID, client.Patch{Origins: []string{"https://b.example.com"}})
+	if err != nil || !reflect.DeepEqual(got.RelatedOrigins, related) {
+		t.Fatalf("origins patch: %v %v", got.RelatedOrigins, err)
+	}
+	_, err = svc.Update(ctx, cl.ID, client.Patch{RelatedOrigins: []string{"https://x.example.com"}})
+	var fe *client.FieldError
+	if !errors.As(err, &fe) || fe.Reason != "under_rp_id" {
+		t.Fatalf("update = %v, want under_rp_id", err)
+	}
+	after, err := svc.Get(ctx, cl.ID)
+	if err != nil || !reflect.DeepEqual(after.RelatedOrigins, related) {
+		t.Fatalf("stored changed: %v %v", after.RelatedOrigins, err)
+	}
+}
+
+// Why: a patch carrying only relatedOrigins is a real edit, not "nothing to update".
+func TestPatchOnlyRelatedOriginsIsNotEmpty(t *testing.T) {
+	svc, _, _ := newSvc(t)
+	cl, _ := mustCreate(t, svc)
+	if _, err := svc.Update(context.Background(), cl.ID, client.Patch{RelatedOrigins: []string{}}); err != nil {
+		t.Fatalf("update: %v", err)
 	}
 }

@@ -47,9 +47,9 @@ keeps the KMS and AuthGate table permissions out of a browser-facing Lambda.
   those 10 seconds and a 2 second margin), so it lands inside the lease. The Console Lambda's
   timeout bounds when the write is sent, not when it lands, so it is not what keeps the bound.
 - Sensitive actions (rotate or revoke keys, disable a client, clear a user's factors, change
-  a client's origins, PIN policy, token TTL or rate limit, change a password, add or remove
-  your own factor, anything on another admin's account) ask for a PIN or passkey again. The
-  token is single use and bound to the admin, the action and the target, so an approval to
+  a client's origins or related origins, PIN policy, token TTL or rate limit, change a password,
+  add or remove your own factor, anything on another admin's account) ask for a PIN or passkey
+  again. The token is single use and bound to the admin, the action and the target, so an approval to
   rotate client A does not rotate client B. It is not bound to the request body: an approved
   update of a client can still change any field of that client, once.
 - The Console's own client is read-only through the Console (`409 own_client_protected` on
@@ -122,6 +122,15 @@ All under `/api`, JSON. Errors are `{"error": "<snake_case>"}`.
 | `POST /users/{uid}/suspend` `{reason}`, `/unsuspend`, `/resend-verification`, `/factor-reset` | full | Step-up `user-suspend`, `user-unsuspend`, `user-resend-verification`, `user-factor-reset`, on target `uid`. `409 already_verified`, `409 not_mailable` come from the Portal. |
 | `GET /admins` | master | |
 | `POST /admins`, `POST /admins/{username}/reset-password`, `/clear-factors`, `/disable`, `/enable`, `/role` | master | Step-up. You cannot disable, demote or clear yourself, and the last active master cannot be disabled or demoted. |
+
+## Related origins
+
+The client form has a "Related origins (optional)" box, one origin per line, for passkeys on
+domains outside the `rpId` ([rules](api.md#client-fields)). Changing it needs the `update-client`
+step-up, like `origins`, and the audit entry records it. The client page has a "File to host" panel, shown when the client has related origins:
+the URL `https://<rpId>/.well-known/webauthn`, the JSON to put there and a Copy button. It notes
+that the file needs HTTPS, no redirect and `application/json`, and that Firefox does not support
+related origins.
 
 ## Interface
 
