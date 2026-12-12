@@ -3,6 +3,7 @@ package client_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 	"testing"
@@ -1064,5 +1065,61 @@ func TestUnknownDisabledByFailsClosed(t *testing.T) {
 	}
 	if got, err := svc.Get(ctx, cl.ID); err != nil || got.DisabledAt == nil {
 		t.Fatalf("client %+v %v", got, err)
+	}
+}
+
+// Why: every rule of spec §4 must refuse with its own reason, and Infinity's real list must pass.
+func TestRelatedOriginsValidate(t *testing.T) {
+	sub := func(n int, format string) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf(format, i+1)
+		}
+		return out
+	}
+	five := []string{"https://a.one.vn", "https://b.two.vn", "https://c.three.vn", "https://d.four.vn", "https://e.five.vn"}
+	tests := []struct {
+		name    string
+		related []string
+		want    string
+	}{
+		{"none", nil, ""},
+		{"infinity's four", []string{"https://hub.infi360.vn", "https://demo-01.hub.infi360.vn", "https://hub-app-c0k.pages.dev", "https://ja-hub-demo.pages.dev"}, ""},
+		{"with port", []string{"https://hub.infi360.vn:8443"}, ""},
+		{"http", []string{"http://hub.infi360.vn"}, "not_https_origin"},
+		{"trailing slash", []string{"https://hub.infi360.vn/"}, "not_https_origin"},
+		{"path", []string{"https://hub.infi360.vn/app"}, "not_https_origin"},
+		{"user info", []string{"https://u@hub.infi360.vn"}, "not_https_origin"},
+		{"http localhost", []string{"http://localhost:3000"}, "not_https_origin"},
+		{"is the rpId", []string{"https://infinity365.vn"}, "under_rp_id"},
+		{"under the rpId", []string{"https://ceo-hn10.infinity365.vn"}, "under_rp_id"},
+		{"IP", []string{"https://203.0.113.7"}, "no_registrable_domain"},
+		{"public suffix", []string{"https://pages.dev"}, "no_registrable_domain"},
+		{"duplicate", []string{"https://hub.infi360.vn", "https://hub.infi360.vn"}, "duplicate_origin"},
+		{"duplicate by case", []string{"https://Hub.infi360.vn", "https://hub.infi360.vn"}, "duplicate_origin"},
+		{"5 labels", five, ""},
+		{"6 labels", append(append([]string{}, five...), "https://f.six.vn"), "too_many_labels"},
+		{"many subdomains, one label", sub(20, "https://s%d.infi360.vn"), ""},
+		{"21 entries", sub(21, "https://s%d.infi360.vn"), "too_many_related_origins"},
+		{"pages.dev projects are separate labels", sub(6, "https://p%d.pages.dev"), "too_many_labels"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := client.CreateInput{Name: "shop", RPID: "infinity365.vn", Origins: []string{"https://hae.infinity365.vn"}, RelatedOrigins: tt.related}
+			err := in.Validate()
+			if tt.want == "" {
+				if err != nil {
+					t.Fatalf("Validate() = %v, want nil", err)
+				}
+				return
+			}
+			var fe *client.FieldError
+			if !errors.As(err, &fe) || fe.Field != "relatedOrigins" || fe.Reason != tt.want {
+				t.Fatalf("Validate() = %v, want relatedOrigins/%s", err, tt.want)
+			}
+			if !errors.Is(err, client.ErrInvalid) {
+				t.Fatalf("error %v does not wrap ErrInvalid", err)
+			}
+		})
 	}
 }

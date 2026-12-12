@@ -76,20 +76,22 @@ type Owner struct {
 // be returned to callers. RetiredKeys maps the hash of each replaced key to the
 // end of its grace; it is bookkeeping for revocation and is never returned either.
 type Client struct {
-	ID          string
-	Owner       string // "" for an operator's client, OwnerOf(tenantId) for a tenant's; never changes
-	Name        string
-	RPID        string
-	Origins     []string
-	PinPolicy   PinPolicy
-	TokenTTLSec int
-	RateLimit   ratelimit.Settings
-	CreatedAt   time.Time
-	KeyHashes   []string
-	RetiredKeys map[string]time.Time
-	DisabledAt  *time.Time
-	DisabledBy  string     // "operator" or "tenant" when disabled through a route that records it
-	DeletedAt   *time.Time // set by a soft delete; the Service treats such a client as not found
+	ID      string
+	Owner   string // "" for an operator's client, OwnerOf(tenantId) for a tenant's; never changes
+	Name    string
+	RPID    string
+	Origins []string
+	// RelatedOrigins are other sites' origins allowed to use this rpId's passkeys (WebAuthn Related Origin Requests).
+	RelatedOrigins []string
+	PinPolicy      PinPolicy
+	TokenTTLSec    int
+	RateLimit      ratelimit.Settings
+	CreatedAt      time.Time
+	KeyHashes      []string
+	RetiredKeys    map[string]time.Time
+	DisabledAt     *time.Time
+	DisabledBy     string     // "operator" or "tenant" when disabled through a route that records it
+	DeletedAt      *time.Time // set by a soft delete; the Service treats such a client as not found
 }
 
 // DisabledBy says who disabled a client; an operator's disable outranks a tenant's.
@@ -147,13 +149,14 @@ func (p Patch) Validate() error {
 
 // CreateInput is the admin request to register a client.
 type CreateInput struct {
-	Owner       string // "" for an operator's client, else OwnerOf(tenantId)
-	RateLimit   *ratelimit.Settings
-	Name        string
-	RPID        string
-	Origins     []string
-	PinPolicy   *PinPolicy
-	TokenTTLSec *int
+	Owner          string // "" for an operator's client, else OwnerOf(tenantId)
+	RateLimit      *ratelimit.Settings
+	Name           string
+	RPID           string
+	Origins        []string
+	RelatedOrigins []string
+	PinPolicy      *PinPolicy
+	TokenTTLSec    *int
 }
 
 // Validate checks the input and returns an error wrapping ErrInvalid.
@@ -197,6 +200,9 @@ func (in CreateInput) Validate() error {
 		if host != rp && !strings.HasSuffix(host, "."+rp) {
 			return bad("rpId %q is not a suffix of origin host %q", in.RPID, host)
 		}
+	}
+	if err := validateRelatedOrigins(rp, in.Origins, in.RelatedOrigins); err != nil {
+		return err
 	}
 	if p := in.PinPolicy; p != nil {
 		if p.Length != 0 && (p.Length < 4 || p.Length > 8) {
