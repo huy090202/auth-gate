@@ -179,6 +179,15 @@ All `{"error": "<code>"}`. A personal workspace answers `400 personal_workspace`
 | 429 | `rate_limited` | 20 invites per day per organisation, or the per-IP lookup limit. |
 | 502 | `authgate_unavailable` | AuthGate failed during a deletion; it resumes on the next try. |
 
+## Related origins
+
+The client form has a "Related origins (optional)" box, one origin per line, for passkeys on
+domains outside the `rpId` ([rules](api.md#client-fields)). A tenant needs no step-up to change it,
+as for `origins`, and the audit records it. The client page has a "File to host" panel: the URL
+`https://<rpId>/.well-known/webauthn`, the JSON to put there and a Copy button. It notes that the
+file needs HTTPS, no redirect and `application/json`, and that Firefox does not support related
+origins. Guide for integrators: [One client for many apps](api.md#one-client-for-many-apps).
+
 ## Run it locally
 
 Needs Docker, Go, Node.js and pnpm as in [Local development](development.md#local-development).
