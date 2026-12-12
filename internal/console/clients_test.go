@@ -758,3 +758,30 @@ func TestListClientsOwnerFilter(t *testing.T) {
 		t.Fatalf("the full list lost a client: %s", r.Body)
 	}
 }
+
+// Why: the field must reach AuthGate as typed, [] must stay [], and the audit must name it.
+func TestRelatedOriginsPassThroughAndAudit(t *testing.T) {
+	h := consoletest.New(t)
+	b, _ := fullAdmin(t, h, "ada", console.RoleMaster)
+
+	c := b.Do("POST", "/api/clients", map[string]any{"name": "app", "rpId": "app.test",
+		"origins": []string{"https://app.test"}, "relatedOrigins": []string{"https://hub.other.vn"}})
+	want(t, c, 201, "")
+	id := c.Str("clientId")
+
+	patch := map[string]any{"relatedOrigins": []string{"https://a.other.vn", "https://b.other.vn"}}
+	want(t, b.Do("PATCH", "/api/clients/"+id, patch), 403, "step_up_required")
+	want(t, b.Do("PATCH", "/api/clients/"+id, patch, tokHeader, b.StepUp("update-client", id)), 200, "")
+
+	entries, _ := auditOf(t, b, "")
+	detailIs(t, findAudit(t, entries, "create-client", id), map[string]string{
+		"name": "app", "rpId": "app.test", "origins": "https://app.test", "relatedOrigins": "https://hub.other.vn"})
+	detailIs(t, findAudit(t, entries, "update-client", id), map[string]string{
+		"fields": "relatedOrigins", "relatedOrigins": "https://a.other.vn,https://b.other.vn"})
+
+	bad := b.Do("PATCH", "/api/clients/"+id, map[string]any{"relatedOrigins": []string{"https://x.app.test"}}, tokHeader, b.StepUp("update-client", id))
+	want(t, bad, 400, "invalid_client")
+	if bad.Str("field") != "relatedOrigins" || bad.Str("reason") != "under_rp_id" {
+		t.Fatalf("refusal body = %s", bad.Body)
+	}
+}

@@ -148,11 +148,13 @@ type rateLimitBody struct {
 // passed on, under their own names. The answer carries the key, once.
 func (a *App) createClient(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
-		Name        string         `json:"name"`
-		RPID        string         `json:"rpId"`
-		Origins     []string       `json:"origins"`
-		PinPolicy   *pinPolicyBody `json:"pinPolicy"`
-		TokenTTLSec *int           `json:"tokenTtlSec"`
+		Name    string   `json:"name"`
+		RPID    string   `json:"rpId"`
+		Origins []string `json:"origins"`
+		// RelatedOrigins is passed on only when typed, so AuthGate's own default applies otherwise.
+		RelatedOrigins []string       `json:"relatedOrigins,omitempty"`
+		PinPolicy      *pinPolicyBody `json:"pinPolicy"`
+		TokenTTLSec    *int           `json:"tokenTtlSec"`
 	}
 	if err := webapi.DecodeBody(r, &in); err != nil {
 		return err
@@ -170,6 +172,9 @@ func (a *App) createClient(w http.ResponseWriter, r *http.Request) error {
 	setAuditDetail(ctx, "name", in.Name)
 	setAuditDetail(ctx, "rpId", in.RPID)
 	setAuditDetail(ctx, "origins", strings.Join(in.Origins, ","))
+	if len(in.RelatedOrigins) > 0 {
+		setAuditDetail(ctx, "relatedOrigins", strings.Join(in.RelatedOrigins, ","))
+	}
 	var out struct {
 		ClientID string `json:"clientId"`
 	}
@@ -182,7 +187,8 @@ func (a *App) createClient(w http.ResponseWriter, r *http.Request) error {
 // updateClient patches a client. The body is decoded the way AuthGate decodes
 // it (case-insensitive keys included) and only the decoded fields are passed on
 // under their canonical names, so what asks for a step-up is what AuthGate would
-// apply, not what the raw keys look like. A rename alone needs no token. rpId is
+// apply, not what the raw keys look like. Origins, related origins, PIN policy and
+// token lifetime need a step-up; a rename alone needs no token. rpId is
 // passed on as it came so AuthGate refuses it.
 func (a *App) updateClient(w http.ResponseWriter, r *http.Request) error {
 	x, _ := sessionFrom(r.Context())
@@ -192,12 +198,13 @@ func (a *App) updateClient(w http.ResponseWriter, r *http.Request) error {
 	}
 	setAuditTarget(r.Context(), id)
 	var in struct {
-		Name        *string         `json:"name"`
-		Origins     []string        `json:"origins"`
-		PinPolicy   *pinPolicyBody  `json:"pinPolicy"`
-		TokenTTLSec *int            `json:"tokenTtlSec"`
-		RateLimit   *rateLimitBody  `json:"rateLimit"`
-		RPID        json.RawMessage `json:"rpId"`
+		Name           *string         `json:"name"`
+		Origins        []string        `json:"origins"`
+		RelatedOrigins []string        `json:"relatedOrigins"`
+		PinPolicy      *pinPolicyBody  `json:"pinPolicy"`
+		TokenTTLSec    *int            `json:"tokenTtlSec"`
+		RateLimit      *rateLimitBody  `json:"rateLimit"`
+		RPID           json.RawMessage `json:"rpId"`
 	}
 	if err := webapi.DecodeBody(r, &in); err != nil {
 		return err
@@ -220,6 +227,10 @@ func (a *App) updateClient(w http.ResponseWriter, r *http.Request) error {
 	if in.Origins != nil {
 		set("origins", in.Origins)
 		values["origins"] = strings.Join(in.Origins, ",")
+	}
+	if in.RelatedOrigins != nil {
+		set("relatedOrigins", in.RelatedOrigins)
+		values["relatedOrigins"] = strings.Join(in.RelatedOrigins, ",")
 	}
 	if in.PinPolicy != nil {
 		set("pinPolicy", in.PinPolicy)

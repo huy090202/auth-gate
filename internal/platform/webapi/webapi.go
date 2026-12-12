@@ -83,7 +83,7 @@ func DecodeBody(r *http.Request, dst any) error {
 
 // authGateExtra is what of an AuthGate error body reaches the browser. Anything else
 // AuthGate adds stays here, so a new field there is never published by accident.
-var authGateExtra = []string{"attemptsRemaining", "lockedUntil", "retryAfter"}
+var authGateExtra = []string{"attemptsRemaining", "lockedUntil", "retryAfter", "field", "reason"}
 
 // AuthGateError turns a failed AuthGate call into the apps' answer. AuthGate
 // being down or misconfigured is 502 and the cause stays in the log; its own

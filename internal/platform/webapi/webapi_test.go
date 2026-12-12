@@ -1,6 +1,7 @@
 package webapi
 
 import (
+	"github.com/huy090202/auth-gate/internal/platform/authgate"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -33,5 +34,20 @@ func TestRequireJSON(t *testing.T) {
 		if c.want == 415 && !strings.Contains(w.Body.String(), "unsupported_media_type") {
 			t.Errorf("415 body = %s", w.Body)
 		}
+	}
+}
+
+// Why: the web apps need the reason to show a specific message; the allow-list must carry it.
+func TestAuthGateErrorPassesFieldAndReason(t *testing.T) {
+	err := AuthGateError(&authgate.Error{Status: 400, Code: "invalid_client",
+		Extra: map[string]any{"field": "relatedOrigins", "reason": "too_many_labels", "secret": "x"}})
+	w := httptest.NewRecorder()
+	WriteErr(w, err)
+	body := w.Body.String()
+	if w.Code != 400 || !strings.Contains(body, `"field":"relatedOrigins"`) || !strings.Contains(body, `"reason":"too_many_labels"`) {
+		t.Fatalf("answer = %d %s", w.Code, body)
+	}
+	if strings.Contains(body, "secret") {
+		t.Fatalf("an unlisted field was passed on: %s", body)
 	}
 }
