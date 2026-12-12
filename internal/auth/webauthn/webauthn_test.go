@@ -24,13 +24,13 @@ type fixture struct {
 	now    time.Time
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t *testing.T, related ...string) *fixture {
 	t.Helper()
 	db, table := dynamotest.NewTable(t)
 	now := time.Now().UTC().Truncate(time.Second)
 	clients := &client.Service{Store: client.NewDynamoStore(db, table), Now: func() time.Time { return now }}
 	c, _, err := clients.Create(context.Background(), client.CreateInput{
-		Name: "Demo", RPID: "app.example.com", Origins: []string{"https://app.example.com"},
+		Name: "Demo", RPID: "app.example.com", Origins: []string{"https://app.example.com"}, RelatedOrigins: related,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +70,7 @@ func (f *fixture) register(t *testing.T, rp virtualwebauthn.RelyingParty, auth *
 }
 
 // assert opens a webauthn challenge and answers it with cred.
-func (f *fixture) assert(t *testing.T, auth virtualwebauthn.Authenticator, cred virtualwebauthn.Credential) (service.Token, error) {
+func (f *fixture) assert(t *testing.T, rp virtualwebauthn.RelyingParty, auth virtualwebauthn.Authenticator, cred virtualwebauthn.Credential) (service.Token, error) {
 	t.Helper()
 	ctx := context.Background()
 	ch, opts, err := f.svc.BeginChallenge(ctx, f.client, "u1", "login", challenge.FactorWebAuthn)
@@ -85,7 +85,7 @@ func (f *fixture) assert(t *testing.T, auth virtualwebauthn.Authenticator, cred 
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp := virtualwebauthn.CreateAssertionResponse(goodRP, auth, cred, *ao)
+	resp := virtualwebauthn.CreateAssertionResponse(rp, auth, cred, *ao)
 	return f.svc.VerifyWebAuthn(ctx, f.client, ch.ID, []byte(resp))
 }
 
@@ -106,7 +106,7 @@ func TestWebAuthnRegisterThenVerify(t *testing.T) {
 		t.Fatalf("factors = %+v err=%v", view, err)
 	}
 	cred.Counter = 1
-	tok, err := f.assert(t, auth, cred)
+	tok, err := f.assert(t, goodRP, auth, cred)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,11 +144,11 @@ func TestWebAuthnRejectsRegressedSignCount(t *testing.T) {
 	}
 	auth.AddCredential(cred)
 	cred.Counter = 1
-	if _, err := f.assert(t, auth, cred); err != nil {
+	if _, err := f.assert(t, goodRP, auth, cred); err != nil {
 		t.Fatal(err)
 	}
 	cred.Counter = 0
-	_, err := f.assert(t, auth, cred)
+	_, err := f.assert(t, goodRP, auth, cred)
 	var vf service.VerificationFailed
 	if !errors.As(err, &vf) || vf.AttemptsRemaining != 2 {
 		t.Fatalf("regressed count: err = %v", err)
@@ -202,5 +202,31 @@ func TestVerifyWebAuthnOneTokenUnderRace(t *testing.T) {
 	}
 	if won != 1 {
 		t.Fatalf("%d tokens, want exactly 1 (errs %v)", won, errs)
+	}
+}
+
+// Why: a passkey of the rpId must register and sign in from a related origin, bound to the same rpId.
+func TestWebAuthnAcceptsRelatedOrigin(t *testing.T) {
+	f := newFixture(t, "https://hub.other.vn")
+	auth := virtualwebauthn.NewAuthenticator()
+	cred := virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2)
+	rp := virtualwebauthn.RelyingParty{Name: "Demo", ID: "app.example.com", Origin: "https://hub.other.vn"}
+	if _, err := f.register(t, rp, &auth, cred); err != nil {
+		t.Fatalf("register from related origin: %v", err)
+	}
+	auth.AddCredential(cred)
+	if _, err := f.assert(t, rp, auth, cred); err != nil {
+		t.Fatalf("assert from related origin: %v", err)
+	}
+}
+
+// Why: adding related origins must not open the client to any other origin.
+func TestWebAuthnRefusesOriginInNeitherList(t *testing.T) {
+	f := newFixture(t, "https://hub.other.vn")
+	auth := virtualwebauthn.NewAuthenticator()
+	cred := virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2)
+	rp := virtualwebauthn.RelyingParty{Name: "Demo", ID: "app.example.com", Origin: "https://evil.other.vn"}
+	if _, err := f.register(t, rp, &auth, cred); !errors.Is(err, service.ErrRegistrationFailed) {
+		t.Fatalf("origin in neither list: err = %v", err)
 	}
 }
