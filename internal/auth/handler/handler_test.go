@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1129,5 +1130,77 @@ func TestInternalErrorLogsThrottling(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), "Throttling") {
 		t.Fatalf("the client body leaks the error: %s", w.Body)
+	}
+}
+
+// relatedOf decodes the relatedOrigins of a client view response.
+func relatedOf(t *testing.T, w *httptest.ResponseRecorder) []string {
+	t.Helper()
+	var v struct {
+		RelatedOrigins []string `json:"relatedOrigins"`
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &v) != nil || v.RelatedOrigins == nil {
+		t.Fatalf("view: %d %s", w.Code, w.Body)
+	}
+	return v.RelatedOrigins
+}
+
+// Why: both routes share the decoders; the field must be accepted, returned sorted, and cleared by [].
+func TestRelatedOriginsThroughAdminAndPortal(t *testing.T) {
+	e := newEnv(t)
+	body := `{"name":"shop","rpId":"app.example.com","origins":["https://app.example.com"],"relatedOrigins":["https://z.other.vn","https://a.other.vn"]}`
+	want := []string{"https://a.other.vn", "https://z.other.vn"}
+
+	round := func(t *testing.T, path string, call func(method, path, body string) *httptest.ResponseRecorder) {
+		t.Helper()
+		w := call(http.MethodPost, path, body)
+		var b struct {
+			ClientID string `json:"clientId"`
+		}
+		if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &b) != nil {
+			t.Fatalf("create: %d %s", w.Code, w.Body)
+		}
+		one := path + "/" + b.ClientID
+		if got := relatedOf(t, call(http.MethodGet, one, "")); !slices.Equal(got, want) {
+			t.Fatalf("get: %v, want %v", got, want)
+		}
+		if got := relatedOf(t, call(http.MethodPatch, one, `{"name":"n"}`)); !slices.Equal(got, want) {
+			t.Fatalf("name patch changed it: %v", got)
+		}
+		if got := relatedOf(t, call(http.MethodPatch, one, `{"relatedOrigins":[]}`)); len(got) != 0 {
+			t.Fatalf("clear: %v", got)
+		}
+	}
+	t.Run("admin", func(t *testing.T) { round(t, "/api/clients", e.admin_) })
+	t.Run("portal", func(t *testing.T) {
+		tenant := id.New()
+		round(t, "/api/portal/clients", func(m, p, b string) *httptest.ResponseRecorder { return e.portal_(m, p, tenant, b) })
+	})
+}
+
+// Why: the web apps show a message per reason; other invalid_client answers must stay bare.
+func TestRelatedOriginsRefusalCarriesReason(t *testing.T) {
+	e := newEnv(t)
+	c, _ := e.newClient(t, fast())
+	path := "/api/clients/" + c.ID
+	w := e.admin_(http.MethodPatch, path, `{"relatedOrigins":["https://x.app.example.com"]}`)
+	if w.Code != http.StatusBadRequest || w.Body.String() != `{"error":"invalid_client","field":"relatedOrigins","reason":"under_rp_id"}`+"\n" {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	wantError(t, e.admin_(http.MethodPatch, path, `{"origins":["https://evil.test"]}`), http.StatusBadRequest, "invalid_client")
+}
+
+// Why: callers may rely on the key; a client without the attribute must show [].
+func TestClientViewAlwaysHasRelatedOrigins(t *testing.T) {
+	e := newEnv(t)
+	c, _ := e.newClient(t, fast())
+	path := "/api/clients/" + c.ID
+	for _, w := range []*httptest.ResponseRecorder{
+		e.admin_(http.MethodGet, path, ""),
+		e.admin_(http.MethodPatch, path, `{"name":"n"}`),
+	} {
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"relatedOrigins":[]`) {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
 	}
 }

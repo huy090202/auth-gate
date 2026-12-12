@@ -19,6 +19,7 @@ import (
 func writeServiceError(w http.ResponseWriter, err error) {
 	var vf service.VerificationFailed
 	var locked service.Locked
+	var fe *client.FieldError
 	switch {
 	case errors.Is(err, id.ErrInvalid):
 		httpx.WriteError(w, http.StatusBadRequest, "invalid_id", nil)
@@ -36,6 +37,8 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		httpx.WriteError(w, http.StatusGone, "challenge_gone", nil)
 	case errors.Is(err, service.ErrWrongFactor):
 		httpx.WriteError(w, http.StatusBadRequest, "wrong_factor", nil)
+	case errors.As(err, &fe):
+		httpx.WriteError(w, http.StatusBadRequest, "invalid_client", map[string]any{"field": fe.Field, "reason": fe.Reason})
 	case errors.Is(err, client.ErrInvalid):
 		httpx.WriteError(w, http.StatusBadRequest, "invalid_client", nil)
 	case errors.Is(err, client.ErrBadCursor):

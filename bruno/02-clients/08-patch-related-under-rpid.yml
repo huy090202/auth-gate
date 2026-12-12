@@ -1,0 +1,45 @@
+info:
+  name: "Patch relatedOrigins under rpId (400)"
+  type: http
+  seq: 8
+
+http:
+  method: PATCH
+  url: "{{baseUrl}}/api/clients/{{clientId}}"
+  headers:
+    - name: Content-Type
+      value: "application/json"
+    - name: X-Internal-Access-Key
+      value: "{{adminKey}}"
+  body:
+    type: json
+    data: |-
+      { "relatedOrigins": ["https://localhost"] }
+
+runtime:
+  scripts:
+    - type: tests
+      code: |-
+        test("400 — an origin under the rpId is not a related origin", function() {
+          expect(res.getStatus()).to.equal(400);
+        });
+
+        test("error is invalid_client, naming the field and the reason", function() {
+          const b = res.getBody();
+          expect(b.error).to.equal("invalid_client");
+          expect(b.field).to.equal("relatedOrigins");
+          expect(b.reason).to.equal("under_rp_id");
+        });
+
+settings:
+  encodeUrl: true
+  timeout: 0
+  followRedirects: true
+  maxRedirects: 5
+  forwardAuthorizationHeader: true
+
+docs: |-
+  A related origin under the rpId belongs in `origins`. **Expected: 400 with reason `under_rp_id`.**
+
+  The client from `01-create` has rpId `localhost`, so `https://localhost` is the
+  rpId itself. Harmless on prd.
